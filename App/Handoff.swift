@@ -24,7 +24,7 @@ final class Handoff: ObservableObject {
     func toTV(_ m: MediaMatch, episode: Episode? = nil, at: Double = 0, done: ((Bool) -> Void)? = nil) {
         guard let id = m.tmdb else { done?(false); return }
         var c = URLComponents()
-        c.scheme = "tvremote"
+        c.scheme = "gabrielshalat"          // "tvremote" opens Apple's own remote
         c.host = "play"
         c.path = "/\(m.type)/\(id)"
         var q = [URLQueryItem(name: "t", value: m.title)]

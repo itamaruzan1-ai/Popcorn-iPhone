@@ -50,6 +50,7 @@ struct WaitingShow: View {
             if logo == nil { withAnimation(.easeOut(duration: 0.3)) { named = true } }
         }
         .onAppear {
+            world.pot = true
             world.simmering = !hot
             world.zoom = Pad.on ? 1.6 : 1
         }

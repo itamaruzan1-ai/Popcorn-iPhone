@@ -48,7 +48,7 @@ targets:
         UIUserInterfaceStyle: Dark
         UIStatusBarStyle: UIStatusBarStyleLightContent
         ITSAppUsesNonExemptEncryption: false
-        LSApplicationQueriesSchemes: [nuvio, tvremote]
+        LSApplicationQueriesSchemes: [nuvio, gabrielshalat]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gabriel.popcorn
