@@ -5,9 +5,11 @@ import UIKit
 @MainActor
 final class Glimpse: ObservableObject {
     @Published private(set) var image: UIImage?
+    @Published private(set) var looking = false         // the very picture is on its way
     private var peek: Peek?
     private var url: URL?
     private var kept: [Int: UIImage] = [:]
+    private var touched = false, wanted = 0.0
 
     func open(_ s: Source) {
         guard url != s.url else { return }
@@ -19,20 +21,37 @@ final class Glimpse: ObservableObject {
                 let i = UIImage(cgImage: picture)
                 if self.kept.count > 150 { self.kept = [:] }
                 self.kept[Int(at / 10)] = i
+                guard self.touched else { return }
                 self.image = i
+                if abs(at - self.wanted) < 12 { self.looking = false }
             }
         }
     }
     func look(_ at: Double) {
-        if let i = kept[Int(at / 10)] { image = i } else { peek?.look(at) }
+        touched = true
+        wanted = at
+        let place = Int(at / 10)
+        if let i = kept[place] {
+            image = i
+            looking = false
+            return
+        }
+        // Until it comes, the closest one that was seen already.
+        if let near = kept.keys.min(by: { abs($0 - place) < abs($1 - place) }), abs(near - place) <= 6 { image = kept[near] }
+        looking = true
+        peek?.look(at)
     }
-    func rest() { image = nil }
+    func rest() {
+        touched = false
+        looking = false
+        image = nil
+    }
     func close() {
         peek?.stop()
         peek = nil
         url = nil
         kept = [:]
-        image = nil
+        rest()
     }
 }
 

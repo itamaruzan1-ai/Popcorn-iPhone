@@ -568,7 +568,7 @@ private struct SeekBar: View {
                 .allowsHitTesting(false)
                 .overlay { ScrubPad(tell: touch) }
                 .overlay(alignment: .bottomLeading) {
-                    if held != nil { bubble(now).frame(width: 216).offset(x: min(max(-30, w * part - 108), w - 186), y: -40).transition(.opacity).allowsHitTesting(false) }
+                    if held != nil { bubble(now).fixedSize().frame(width: Pad.size(216)).offset(x: min(max(-30, w * part - Pad.size(108)), w - Pad.size(216) + 30), y: -40).transition(.opacity).allowsHitTesting(false) }
                 }
             }
             .frame(height: 34)
@@ -586,19 +586,30 @@ private struct SeekBar: View {
     /// The moment itself, small, over the finger.
     private func bubble(_ at: Double) -> some View {
         VStack(spacing: 6) {
-            if let i = glimpse.image {
-                Image(uiImage: i).resizable().aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 216, maxHeight: 122)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.85), lineWidth: 1.5))
-                    .shadow(color: .black.opacity(0.6), radius: 10, y: 4)
+            // Its size is given in full: the bar it stands on is only 34 high and would squeeze it to nothing.
+            let s = Self.fitted(glimpse.image?.size)
+            ZStack {
+                Color(white: 0.1)
+                if let i = glimpse.image { Image(uiImage: i).resizable() }
+                if glimpse.looking { ProgressView().tint(.white).opacity(glimpse.image == nil ? 1 : 0.7) }
             }
+            .frame(width: s.width, height: s.height)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.85), lineWidth: 1.5))
+            .shadow(color: .black.opacity(0.6), radius: 10, y: 4)
             VStack(spacing: 0) {
                 Text(clockText(at)).font(.system(size: 22, weight: .bold, design: .rounded))
                 Text(Self.names[step]).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.7))
             }
             .shadow(color: .black, radius: 4)
         }
+    }
+
+    private static func fitted(_ s: CGSize?) -> CGSize {
+        let most = CGSize(width: Pad.size(216), height: Pad.size(122))
+        guard let s, s.width > 0, s.height > 0 else { return most }
+        let k = min(most.width / s.width, most.height / s.height)
+        return CGSize(width: s.width * k, height: s.height * k)
     }
 
     private func touch(_ m: ScrubPad.Move) {
