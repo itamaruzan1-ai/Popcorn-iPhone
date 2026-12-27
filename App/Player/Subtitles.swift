@@ -116,7 +116,8 @@ enum SubtitleFile {
     private static let marks = CharacterSet(charactersIn: ".,!?:;\u{2026}"), dashes = CharacterSet(charactersIn: "-\u{2013}\u{2014}")
 
     /// Many Hebrew files were written for players that only know left to right: what ends the sentence stands before it, and the dash
-    /// that opens it stands after it. One line alone doesn't always tell ("...ואז" may be right), so the whole file is asked first.
+    /// that opens it stands after it. In Hebrew no line opens with a full stop, a comma, a question mark or three dots: they belong at its end.
+    /// Only the dashes need the whole file to tell, since "אני לא-" may be right.
     static func sided(_ cues: [Cue]) -> [Cue] {
         var before = 0, after = 0, dashBefore = 0, dashAfter = 0
         for c in cues {
@@ -156,18 +157,15 @@ enum SubtitleFile {
         guard rightToLeft(line) else { return line }
         let p = parts(line)
         guard !p.words.isEmpty else { return line }
-        var head = "", tail = p.tail, dashHead = p.dashHead, dashTail = p.dashTail
-        if turned {
-            tail = String(p.head.reversed())
-            // A line that already ends well in such a file was written by hand.
-            if dots(p.tail) || !p.head.isEmpty { head = p.tail } else { tail += p.tail }
-            if dashTail && !dashHead && (dashTurned || line.hasSuffix(" -")) { dashHead = true; dashTail = false }
-        } else if p.head.isEmpty || dots(p.head) || !p.tail.isEmpty {
-            return line
-        } else {
-            tail = String(p.head.reversed())
+        if p.words.first?.isNumber == true, p.head.last == "." { return line }        // ".22"
+        var tail = p.tail, dashHead = p.dashHead, dashTail = p.dashTail
+        if !p.head.isEmpty {
+            // Marks on both sides: the one that ends the sentence stays, three dots beside it add nothing.
+            tail = p.tail.isEmpty || dots(p.tail) ? String(p.head.reversed()) : dots(p.head) ? p.tail : p.tail + String(p.head.reversed())
         }
-        return (dashHead ? "- " : "") + head + p.words + tail + (dashTail ? "-" : "")
+        if turned && dashTail && !dashHead && (dashTurned || line.hasSuffix(" -")) { dashHead = true; dashTail = false }
+        if p.head.isEmpty && dashHead == p.dashHead { return line }
+        return (dashHead ? "- " : "") + p.words + tail + (dashTail ? "-" : "")
     }
     static func rightToLeft(_ s: String) -> Bool { s.range(of: "[\\p{Hebrew}\\p{Arabic}]", options: .regularExpression) != nil }
 
