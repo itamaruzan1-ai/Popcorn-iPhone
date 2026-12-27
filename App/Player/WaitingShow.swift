@@ -75,7 +75,7 @@ struct WaitingShow: View {
         let h = wide ? size.height * 0.5 : min(210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * 0.5 : min(236, size.width * 0.6), potHeight = potWidth * 680 / 1464
         let middle = size.width / 2, top = wide ? size.height * 0.1 : size.height * 0.09
         let poster = CGRect(x: wide ? middle - w - 26 : middle - w / 2, y: top, width: w, height: h)
-        let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + 30, width: potWidth, height: potHeight)
+        let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + 62, width: potWidth, height: potHeight)
         return Place(poster: poster, pot: pot, text: pot.maxY + (wide ? 16 : 26))
     }
 
@@ -128,9 +128,9 @@ struct WaitingShow: View {
     /// The heat under the pot, breathing.
     private func warmth(_ pot: CGRect, _ now: Date) -> some View {
         let p = 0.5 + 0.5 * sin(now.timeIntervalSince(begun) * (hot ? 5 : 2.1))
-        return Ellipse()
-            .fill(RadialGradient(colors: [Color(red: 1, green: 0.45, blue: 0.1).opacity(0.55 + 0.3 * p), Color(red: 1, green: 0.3, blue: 0.05).opacity(0.18), .clear], center: .center, startRadius: 0, endRadius: pot.width * 0.62))
-            .frame(width: pot.width * 1.3, height: pot.height * 0.9)
+        return Rectangle()
+            .fill(EllipticalGradient(colors: [Color(red: 1, green: 0.45, blue: 0.1).opacity(0.5 + 0.3 * p), Color(red: 1, green: 0.32, blue: 0.05).opacity(0.16), .clear], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
+            .frame(width: pot.width * 1.6, height: pot.height * 1.3)
             .position(x: pot.midX, y: pot.maxY)
     }
 
@@ -147,7 +147,7 @@ struct WaitingShow: View {
     private static let grains: [Image] = (1...4).map { Image("Corn\($0)") }
     private static func chance(_ i: Int, _ salt: Double) -> Double { let v = sin(Double(i) * 12.9898 + salt * 78.233) * 43758.5453; return v - v.rounded(.down) }
 
-    /// The corn that comes down, out from behind the poster or from above, and what already lies in the pot.
+    /// Handfuls are thrown in from the sides of the screen, never from under the poster. What lies in the pot hops as it gets warm.
     private func corn(_ p: Place, _ now: Date) -> some View {
         let t = now.timeIntervalSince(begun), stop = hot ? start.timeIntervalSince(begun) : .infinity
         return Canvas { ctx, size in
@@ -158,23 +158,30 @@ struct WaitingShow: View {
                 c.rotate(by: .radians(turn))
                 c.draw(pictures[i % 4], in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
             }
-            let side = Double(p.pot.width) * 0.085, rim = Double(p.pot.minY + p.pot.height * 0.085), half = Double(p.pot.width) * 0.28
-            // The heap in the pot grows while it is poured, and gets lower as it pops.
-            let full = Self.clamp(min(t, stop) / 5) * (hot ? 1 - 0.7 * Self.clamp((t - stop) / 5) : 1)
-            for i in 0..<34 {
-                let place = Double(i % 17) / 16 * 2 - 1, back = i < 17
-                let depth = (1 - full) * side * 2.6 + place * place * side * 0.55 - (back ? side * 0.42 : 0)
-                draw(i, Double(p.pot.midX) + place * half + (Self.chance(i, 3) - 0.5) * side * 0.5, rim + side * 0.35 + depth + (Self.chance(i, 4) - 0.5) * side * 0.3, 6.28 * Self.chance(i, 5), side)
+            let side = Double(p.pot.width) * 0.075, rim = Double(p.pot.minY + p.pot.height * 0.085), half = Double(p.pot.width) * 0.29, middle = Double(p.pot.midX)
+            // There is corn in the pot from the first moment. It rises as more comes, and gets lower as it pops.
+            let full = (0.55 + 0.45 * Self.clamp(min(t, stop) / 4)) * (hot ? 1 - 0.7 * Self.clamp((t - stop) / 5) : 1)
+            for i in 0..<51 {
+                let place = Double(i % 17) / 16 * 2 - 1, row = Double(i / 17)
+                let depth = (1 - full) * side * 2 + place * place * side * 0.5 - (2 - row) * side * 0.4
+                // Each has its own moment to hop, more often as time goes by.
+                let beat = 1.5 + 2.2 * Self.chance(i, 8), own = (t + 9 * Self.chance(i, 9)) / beat, at = (own - own.rounded(.down)) * beat / 0.42
+                let hop = t > 0.8 && at < 1 ? 4 * at * (1 - at) * side * (0.5 + 1.1 * Self.chance(i + Int(own) * 51, 10)) : 0
+                draw(i, middle + place * half + (Self.chance(i, 3) - 0.5) * side * 0.5, rim + side * 0.45 + depth + (Self.chance(i, 4) - 0.5) * side * 0.3 - hop, 6.28 * Self.chance(i, 5) + (hop > 0 ? 1.4 * at : 0), side)
             }
-            // A handful at first, then one here and there.
-            let wide = size.width > size.height, from = wide ? -20 : Double(p.poster.maxY) - 26, gravity = 1500.0
-            let fall = (2 * (rim + side - from) / gravity).squareRoot()
-            for i in 0..<400 {
-                let at = i < 70 ? 0.25 + Double(i) * 0.075 : 5.5 + Double(i - 70) * 0.55, s = t - at - 0.05 * Self.chance(i, 1)
+            // A handful from one side, then from the other. Lying down the poster stands on the left, so they all come from the right.
+            let wide = size.width > size.height, high = Double(p.pot.minY) - Double(p.pot.width) * 0.62, long = 0.8
+            for n in 0..<60 {
+                let at = 0.1 + Double(n) * (n < 5 ? 0.62 : 1.25) - (n < 5 ? 0 : 3.15)
                 if at > t || at > stop { break }
-                guard s > 0, s < fall else { continue }
-                let x = Double(p.pot.midX) + (Self.chance(i, 2) - 0.5) * half * 1.5 * (0.5 + 0.5 * s / fall)
-                draw(i, x, from + gravity * s * s / 2, 6.28 * Self.chance(i, 6) + (Self.chance(i, 7) - 0.5) * 14 * s, side)
+                let right = wide || n % 2 == 1
+                for k in 0..<9 {
+                    let i = n * 9 + k, s = (t - at - 0.03 * Double(k) - 0.05 * Self.chance(i, 1)) / long
+                    guard s > 0, s < 1 else { continue }
+                    let from = right ? Double(size.width) + 24 : -24, to = middle + (right ? 1 : -1) * half * (0.5 + 0.45 * Self.chance(i, 2))
+                    let y0 = high + 46 * (Self.chance(i, 6) - 0.5), up = 34.0, y1 = rim + side * 0.6
+                    draw(i, from + (to - from) * s, y0 - up * s + (y1 - y0 + up) * s * s, 6.28 * Self.chance(i, 7) + (right ? -5 : 5) * s, side)
+                }
             }
         }
         .allowsHitTesting(false)
