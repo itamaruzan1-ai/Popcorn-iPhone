@@ -193,22 +193,8 @@ struct WaitingShow: View {
         }
         .frame(width: width, height: width * 1.5)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay { frame(width) }
-    }
-
-    /// Of the same make as the pot: a rim of polished steel, warm on one side and purple on the other, over red enamel.
-    private func frame(_ width: CGFloat) -> some View {
-        let k = max(1, width / 150)
-        let steel = LinearGradient(stops: [.init(color: Color(red: 1, green: 0.84, blue: 0.62), location: 0), .init(color: .white, location: 0.14), .init(color: Color(white: 0.5), location: 0.34),
-                                           .init(color: Color(white: 0.92), location: 0.5), .init(color: Color(white: 0.32), location: 0.7), .init(color: Color(red: 0.93, green: 0.72, blue: 1), location: 0.88),
-                                           .init(color: Color(red: 0.72, green: 0.3, blue: 1), location: 1)], startPoint: .topLeading, endPoint: .bottomTrailing)
-        let red = LinearGradient(colors: [Color(red: 0.95, green: 0.05, blue: 0.08), Color(red: 0.5, green: 0, blue: 0.03)], startPoint: .topLeading, endPoint: .bottomTrailing)
-        return ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(red, lineWidth: 6.5 * k)
-            RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(steel, lineWidth: 3 * k)
-        }
-        .padding(-4 * k)
-        .shadow(color: Color(red: 0.6, green: 0.2, blue: 1).opacity(0.45), radius: 16, x: 6)
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 0.7))
+        .shadow(color: Color(red: 0.6, green: 0.2, blue: 1).opacity(0.55), radius: 18, x: 5)      // the purple light of the pot and the corn
     }
 
     /// Moves the popcorn along with every frame, and lets the hand feel the first of it.
