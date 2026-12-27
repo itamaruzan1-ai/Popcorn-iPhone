@@ -439,8 +439,7 @@ struct PlayerPage: View {
                                 .press("הפרק הבא") { model.go(n) }
                             }
                         }
-                        LoadLine(model: model, clock: model.clock)
-                        SeekBar(clock: model.clock, glimpse: model.glimpse, length: model.length, seek: { model.seek($0) }, peek: { model.peek($0) }, touched: { hiding?.cancel() }, left: rest)
+                        SeekBar(clock: model.clock, glimpse: model.glimpse, length: model.length, short: model.health == 0, seek: { model.seek($0) }, peek: { model.peek($0) }, touched: { hiding?.cancel() }, left: rest)
                     }
                     .padding(.bottom, wide ? 18 : edges.bottom + 8)
                 }
@@ -532,32 +531,12 @@ private struct Filling: View {
     }
 }
 
-/// What plays, how far ahead it is loaded, and how fast it comes. The dot: green, there is enough; yellow, just enough; red, it is going to stop.
-private struct LoadLine: View {
-    @ObservedObject var model: PlayerModel
-    @ObservedObject var clock: PlayerClock
-
-    var body: some View {
-        let f = model.source?.facts, ahead = max(0, clock.buffered - clock.time)
-        HStack(spacing: 8) {
-            Text([f?.quality, f?.imax == true ? "IMAX" : nil, f?.hdr].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
-            Spacer(minLength: 8)
-            if let n = f?.seeds, n > 0 { Label("\(n)", systemImage: "person.2.fill").foregroundStyle(.white.opacity(0.6)) }
-            if clock.speed > 0 { Circle().fill([Color.red, .yellow, .green][model.health]).frame(width: 7, height: 7) }
-            Text("נטען \(clockText(ahead)) קדימה").lineLimit(1)
-            if clock.speed > 0 { Text(String(format: "%.0f Mb/s", clock.speed * 8 / 1_000_000)).foregroundStyle(.white.opacity(0.6)) }
-        }
-        .font(.system(size: 12, weight: .semibold, design: .rounded))
-        .monospacedDigit()
-        .foregroundStyle(.white.opacity(0.85))
-        .allowsHitTesting(false)
-    }
-}
-
+/// The lighter part is what is already here. It grows softly, and turns gold when there may soon be nothing left to play; no numbers run.
 private struct SeekBar: View {
     @ObservedObject var clock: PlayerClock
     @ObservedObject var glimpse: Glimpse
     let length: Double
+    let short: Bool
     let seek: (Double) -> Void
     let peek: (Double) -> Void
     let touched: () -> Void
@@ -577,8 +556,10 @@ private struct SeekBar: View {
             GeometryReader { g in
                 let w = g.size.width, part = length > 0 ? min(1, max(0, now / length)) : 0, ready = length > 0 ? min(1, max(0, clock.buffered / length)) : 0
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.22))
-                    Capsule().fill(.white.opacity(0.3)).frame(width: w * ready)
+                    Capsule().fill(.white.opacity(0.2))
+                    Capsule().fill(short ? Color(red: 1, green: 0.74, blue: 0.25).opacity(0.85) : .white.opacity(0.36)).frame(width: w * ready)
+                        .animation(.easeInOut(duration: 1.2), value: ready)
+                        .animation(.easeInOut(duration: 0.8), value: short)
                     Capsule().fill(.white).frame(width: w * part)
                 }
                 .frame(height: held == nil ? 6 : 12)
@@ -714,6 +695,7 @@ private struct SourcesPanel: View {
     let done: () -> Void
     @State private var lines = 0                // 0: all
     @State private var addon = ""
+    @State private var loaded = ""              // as it was when the list opened
 
     private var addons: [String] { model.sources.map(\.addon).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
     private var shown: [Source] { model.sources.filter { (lines == 0 || $0.facts.lines == lines) && (addon.isEmpty || $0.addon == addon) } }
@@ -752,6 +734,7 @@ private struct SourcesPanel: View {
                     } label: { row(s) }
                 }
             }
+            .onAppear { loaded = model.loadedText }
             .navigationTitle("מקורות · \(model.sources.count)")
             .navigationBarTitleDisplayMode(.inline)
             .closeKey()
@@ -769,6 +752,7 @@ private struct SourcesPanel: View {
                 if model.source == s { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
             }
             Text(s.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
+            if model.source == s && !loaded.isEmpty { Text(loaded).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor) }
             if !s.detail.isEmpty { Text(s.detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(6) }
         }
         .padding(.vertical, 2)

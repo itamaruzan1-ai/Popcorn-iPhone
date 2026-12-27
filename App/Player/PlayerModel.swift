@@ -379,7 +379,16 @@ final class PlayerModel: ObservableObject {
     /// 0: it will stop, 1: just enough, 2: more than enough.
     var health: Int {
         guard let s = source, let r = rate(s), clock.speed > 0 else { return 2 }
-        return clock.buffered - clock.time > 60 || clock.speed > r * 1.35 ? 2 : clock.speed > r ? 1 : 0
+        let ahead = clock.buffered - clock.time
+        if ahead > 25 || clock.buffered > length - 5 || clock.speed > r * 1.35 { return 2 }
+        return clock.speed > r ? 1 : 0
+    }
+    /// For whoever wants to know, in the list of sources.
+    var loadedText: String {
+        guard stage == .on else { return "" }
+        let ahead = max(0, clock.buffered - clock.time)
+        return [ahead >= 60 ? "נטענו \(Int(ahead / 60)) דק׳ קדימה" : "נטענו \(Int(ahead)) שנ׳ קדימה", clock.speed > 0 ? "\(Int(clock.speed * 8 / 1_000_000)) מגה לשנייה" : nil,
+                source?.facts.seeds.map { "\($0) משתפים" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func rate(_ s: Source) -> Double? {
