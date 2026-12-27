@@ -20,11 +20,14 @@ targets:
     platform: iOS
     sources:
       - path: App
-        excludes: [Fonts, Tables]
+        excludes: [Fonts, Tables, Wide]
       - path: App/Fonts
         type: folder
         buildPhase: resources
       - path: App/Tables
+        type: folder
+        buildPhase: resources
+      - path: App/Wide
         type: folder
         buildPhase: resources
     dependencies:
