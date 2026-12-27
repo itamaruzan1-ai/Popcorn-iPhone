@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The remote's popcorn, while a source is being found: it bursts from behind the poster and fills the bottom of the screen.
-/// When the film is really there the poster grows once toward you and opens onto it.
+/// While a source is being found, corn is poured into a pot that gets warm. Once there is something to play it pops: out of the pot and all
+/// over the bottom of the screen. When the film is really there the poster grows once toward you and opens onto it.
 struct WaitingShow: View {
     @ObservedObject var model: PlayerModel
     let choose: () -> Void
@@ -10,7 +10,8 @@ struct WaitingShow: View {
     let gone: () -> Void
     @StateObject private var art = PosterArt()
     @State private var world = PopcornWorld()
-    @State private var start = Date()
+    @State private var start = Date()           // of the popping
+    @State private var begun = Date()           // of the page
     @State private var finale: Date?
     @State private var logo: UIImage?
     @State private var named = false
@@ -66,13 +67,16 @@ struct WaitingShow: View {
 
     // MARK: the scene
 
-    private struct Place { let poster: CGRect; let text: CGFloat }
+    private struct Place { let poster: CGRect, pot: CGRect; let text: CGFloat }
 
-    /// Lying down there is less height: a smaller poster, higher up.
+    /// Standing: the poster, the pot under it, and the words, all above the list of sources. Lying down the pot stands beside the poster.
     private func place(_ size: CGSize) -> Place {
         let wide = size.width > size.height
-        let h = wide ? size.height * 0.46 : 270, w = h / 1.5, y = size.height * (wide ? 0.32 : 0.42)
-        return Place(poster: CGRect(x: (size.width - w) / 2, y: y - h / 2, width: w, height: h), text: y + h / 2 + (wide ? 14 : 24))
+        let h = wide ? size.height * 0.5 : min(210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * 0.5 : min(236, size.width * 0.6), potHeight = potWidth * 680 / 1464
+        let middle = size.width / 2, top = wide ? size.height * 0.1 : size.height * 0.09
+        let poster = CGRect(x: wide ? middle - w - 26 : middle - w / 2, y: top, width: w, height: h)
+        let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + 30, width: potWidth, height: potHeight)
+        return Place(poster: poster, pot: pot, text: pot.maxY + (wide ? 16 : 26))
     }
 
     private static func clamp(_ x: Double) -> Double { min(1, max(0, x)) }
@@ -82,14 +86,20 @@ struct WaitingShow: View {
         let grow = e > 0 ? 1 - pow(1 - Self.clamp(e / 0.95), 3) : 0, leave = Self.clamp((e - 0.85) / 0.4)
         let big = min(Double(size.width) * 0.82, Double(size.height) * 0.8 / 1.5)
         let width = Double(p.poster.width) + (big - Double(p.poster.width)) * grow + big * 0.25 * leave
+        let x = Double(p.poster.midX) + (Double(size.width) / 2 - Double(p.poster.midX)) * grow
         let y = Double(p.poster.midY) + (Double(size.height) / 2 - Double(p.poster.midY)) * grow
         let wide = size.width > size.height
         return ZStack {
             Color.black
-            RadialGradient(colors: [Color(red: 0.75, green: 0.1, blue: 0.12).opacity(0.5), .clear], center: .init(x: 0.5, y: 0.4), startRadius: 10, endRadius: 380)
+            RadialGradient(colors: [Color(red: 0.75, green: 0.1, blue: 0.12).opacity(0.5), .clear], center: .init(x: 0.5, y: 0.3), startRadius: 10, endRadius: 380)
                 .opacity(1 - Self.clamp(e / 0.8))
-            if !hot && trouble == nil { warmth(size, now) }
+            if trouble == nil {
+                warmth(p.pot, now).opacity(1 - Self.clamp(e / 0.4))
+                pot("Pot", p.pot, now, e)
+                corn(p, now).opacity(1 - Self.clamp(e / 0.3))
+            }
             if hot { layer(false, size, now, e) }
+            if trouble == nil { pot("PotFront", p.pot, now, e) }
             VStack(spacing: wide ? 6 : 12) {
                 if let logo {
                     Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: 310, maxHeight: wide ? 56 : 100).accessibilityLabel(model.title)
@@ -109,20 +119,70 @@ struct WaitingShow: View {
             poster(CGFloat(width))
                 .rotation3DEffect(.degrees(e > 0 ? -16 * sin(Self.clamp(e / 0.95) * .pi) : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
                 .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
-                .position(x: size.width / 2, y: CGFloat(y))
+                .position(x: CGFloat(x), y: CGFloat(y))
             if hot { layer(true, size, now, e) }
         }
         .opacity(1 - leave)
     }
 
-    /// The heat under it, breathing.
-    private func warmth(_ size: CGSize, _ now: Date) -> some View {
-        let p = 0.5 + 0.5 * sin(now.timeIntervalSince(start) * 2.1)
-        return RadialGradient(colors: [Color(red: 1, green: 0.42, blue: 0.08).opacity(0.28 + 0.22 * p), .clear], center: .bottom, startRadius: 0, endRadius: size.width * (0.75 + 0.12 * p))
+    /// The heat under the pot, breathing.
+    private func warmth(_ pot: CGRect, _ now: Date) -> some View {
+        let p = 0.5 + 0.5 * sin(now.timeIntervalSince(begun) * (hot ? 5 : 2.1))
+        return Ellipse()
+            .fill(RadialGradient(colors: [Color(red: 1, green: 0.45, blue: 0.1).opacity(0.55 + 0.3 * p), Color(red: 1, green: 0.3, blue: 0.05).opacity(0.18), .clear], center: .center, startRadius: 0, endRadius: pot.width * 0.62))
+            .frame(width: pot.width * 1.3, height: pot.height * 0.9)
+            .position(x: pot.midX, y: pot.maxY)
+    }
+
+    /// In two parts: what is in the pot stands between its back and its front. It trembles while it pops.
+    private func pot(_ name: String, _ r: CGRect, _ now: Date, _ e: Double) -> some View {
+        let t = now.timeIntervalSince(begun), shake = hot && e < 0 ? 1.0 : 0
+        return Image(name).resizable().frame(width: r.width, height: r.height)
+            .rotationEffect(.degrees(shake * 0.7 * sin(t * 47)))
+            .position(x: r.midX + shake * 0.8 * sin(t * 61), y: r.midY)
+            .opacity(1 - Self.clamp(e / 0.3))
+            .allowsHitTesting(false)
+    }
+
+    private static let grains: [Image] = (1...4).map { Image("Corn\($0)") }
+    private static func chance(_ i: Int, _ salt: Double) -> Double { let v = sin(Double(i) * 12.9898 + salt * 78.233) * 43758.5453; return v - v.rounded(.down) }
+
+    /// The corn that comes down, out from behind the poster or from above, and what already lies in the pot.
+    private func corn(_ p: Place, _ now: Date) -> some View {
+        let t = now.timeIntervalSince(begun), stop = hot ? start.timeIntervalSince(begun) : .infinity
+        return Canvas { ctx, size in
+            let pictures = Self.grains.map { ctx.resolve($0) }
+            func draw(_ i: Int, _ x: Double, _ y: Double, _ turn: Double, _ side: Double) {
+                var c = ctx
+                c.translateBy(x: x, y: y)
+                c.rotate(by: .radians(turn))
+                c.draw(pictures[i % 4], in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+            }
+            let side = Double(p.pot.width) * 0.085, rim = Double(p.pot.minY + p.pot.height * 0.085), half = Double(p.pot.width) * 0.28
+            // The heap in the pot grows while it is poured, and gets lower as it pops.
+            let full = Self.clamp(min(t, stop) / 5) * (hot ? 1 - 0.7 * Self.clamp((t - stop) / 5) : 1)
+            for i in 0..<34 {
+                let place = Double(i % 17) / 16 * 2 - 1, back = i < 17
+                let depth = (1 - full) * side * 2.6 + place * place * side * 0.55 - (back ? side * 0.42 : 0)
+                draw(i, Double(p.pot.midX) + place * half + (Self.chance(i, 3) - 0.5) * side * 0.5, rim + side * 0.35 + depth + (Self.chance(i, 4) - 0.5) * side * 0.3, 6.28 * Self.chance(i, 5), side)
+            }
+            // A handful at first, then one here and there.
+            let wide = size.width > size.height, from = wide ? -20 : Double(p.poster.maxY) - 26, gravity = 1500.0
+            let fall = (2 * (rim + side - from) / gravity).squareRoot()
+            for i in 0..<400 {
+                let at = i < 70 ? 0.25 + Double(i) * 0.075 : 5.5 + Double(i - 70) * 0.55, s = t - at - 0.05 * Self.chance(i, 1)
+                if at > t || at > stop { break }
+                guard s > 0, s < fall else { continue }
+                let x = Double(p.pot.midX) + (Self.chance(i, 2) - 0.5) * half * 1.5 * (0.5 + 0.5 * s / fall)
+                draw(i, x, from + gravity * s * s / 2, 6.28 * Self.chance(i, 6) + (Self.chance(i, 7) - 0.5) * 14 * s, side)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func layer(_ front: Bool, _ size: CGSize, _ now: Date, _ e: Double) -> some View {
-        PopcornLayer(world: world, front: front, start: start, stop: finale, now: now, origin: Double(place(size).poster.midY))
+        PopcornLayer(world: world, front: front, start: start, stop: finale, now: now, origin: Double(place(size).pot.midY))
             .opacity(1 - Self.clamp((e - 0.2) / 0.7))
     }
 
@@ -141,7 +201,7 @@ struct WaitingShow: View {
         guard hot else { return }
         world.popping = finale == nil
         world.posterThere = finale == nil
-        world.advance(to: now, width: Double(size.width), height: Double(size.height), poster: place(size).poster)
+        world.advance(to: now, width: Double(size.width), height: Double(size.height), poster: place(size).pot)
         let events = world.takeEvents()
         guard finale == nil, events.popped + events.landed > 0 else { return }
         let fade = exp(-now.timeIntervalSince(start) * 0.3), strength = events.landed > 0 ? 0.7 : fade > 0.1 ? 0.6 * fade : 0
