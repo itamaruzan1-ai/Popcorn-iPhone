@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// While a source is being found, corn is poured into a pot that gets warm. Once there is something to play it pops: out of the pot and all
-/// over the bottom of the screen. When the film is really there the poster grows once toward you and opens onto it.
+/// While a source is being found, corn is thrown into a pot that gets warm; now and then one pops out and stays on the floor. Once there is
+/// something to play the pot jumps, all that lay on the floor flies up, and the rest pops after it. When the film is really there the poster grows once toward you and opens onto it.
 struct WaitingShow: View {
     @ObservedObject var model: PlayerModel
     let choose: () -> Void
@@ -49,10 +49,19 @@ struct WaitingShow: View {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if logo == nil { withAnimation(.easeOut(duration: 0.3)) { named = true } }
         }
-        .onChange(of: hot) { _, on in if on { world.reset(); start = Date() } }
+        .onAppear {
+            world.simmering = !hot
+            world.zoom = Pad.on ? 1.6 : 1
+        }
+        .onChange(of: hot) { _, on in
+            guard on else { world.simmering = true; return }
+            start = Date()
+            world.boil()
+            Haptics.pop(1)
+        }
         .task(id: model.stage == .on) {
             guard model.stage == .on else {
-                if finale != nil { finale = nil; world.reset(); start = Date() }
+                if finale != nil { finale = nil; world.reset(); world.simmering = !hot; start = Date() }
                 return
             }
             finale = Date()
@@ -73,7 +82,7 @@ struct WaitingShow: View {
     /// Standing: the poster, the pot under it, and the words, all above the list of sources. Lying down the pot stands beside the poster.
     private func place(_ size: CGSize) -> Place {
         let wide = size.width > size.height
-        let h = wide ? size.height * 0.5 : min(210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * 0.5 : min(236, size.width * 0.6), potHeight = potWidth * 680 / 1464
+        let h = wide ? size.height * 0.5 : min(Pad.on ? 330 : 210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * (Pad.on ? 0.42 : 0.5) : min(Pad.on ? 370 : 236, size.width * 0.6), potHeight = potWidth * 680 / 1464
         let middle = size.width / 2, top = wide ? size.height * 0.1 : size.height * 0.09
         let poster = CGRect(x: wide ? middle - w - 26 : middle - w / 2, y: top, width: w, height: h)
         let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + 62, width: potWidth, height: potHeight)
@@ -99,11 +108,11 @@ struct WaitingShow: View {
                 pot("Pot", p.pot, now, e)
                 corn(p, now).opacity(1 - Self.clamp(e / 0.3))
             }
-            if hot { layer(false, size, now, e) }
+            if trouble == nil { layer(false, size, now, e) }
             if trouble == nil { pot("PotFront", p.pot, now, e) }
             VStack(spacing: wide ? 6 : 12) {
                 if let logo {
-                    Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: 310, maxHeight: wide ? 56 : 100).accessibilityLabel(model.title)
+                    Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: Pad.on ? 440 : 310, maxHeight: Pad.on ? 130 : wide ? 56 : 100).accessibilityLabel(model.title)
                 } else {
                     Text(model.title).font(wide ? .title2.bold() : .largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.6).opacity(named ? 1 : 0)
                 }
@@ -114,46 +123,48 @@ struct WaitingShow: View {
             .multilineTextAlignment(.center)
             .foregroundStyle(.white)
             .background { RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.black.opacity(0.6)).padding(-16).blur(radius: 12) }
-            .frame(width: max(0, size.width - 56), height: 190, alignment: .top)
-            .position(x: size.width / 2, y: p.text + 95)
+            .frame(width: max(0, size.width - 56), height: Pad.on ? 260 : 190, alignment: .top)
+            .position(x: size.width / 2, y: p.text + (Pad.on ? 130 : 95))
             .opacity(1 - Self.clamp(e / 0.25))
             poster(CGFloat(width))
                 .rotation3DEffect(.degrees(e > 0 ? -16 * sin(Self.clamp(e / 0.95) * .pi) : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
                 .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
                 .position(x: CGFloat(x), y: CGFloat(y))
-            if hot { layer(true, size, now, e) }
+            if trouble == nil { layer(true, size, now, e) }
         }
         .opacity(1 - leave)
     }
 
     /// The heat under the pot, breathing.
     private func warmth(_ pot: CGRect, _ now: Date) -> some View {
-        let p = 0.5 + 0.5 * sin(now.timeIntervalSince(begun) * (hot ? 5 : 2.1))
+        // A flash when it boils over.
+        let flash = hot ? 1.4 * exp(-now.timeIntervalSince(start) * 3.2) : 0, p = 0.5 + 0.5 * sin(now.timeIntervalSince(begun) * (hot ? 5 : 2.1)) + flash
         return Rectangle()
             .fill(EllipticalGradient(colors: [Color(red: 1, green: 0.45, blue: 0.1).opacity(0.5 + 0.3 * p), Color(red: 1, green: 0.32, blue: 0.05).opacity(0.16), .clear], center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5))
             .frame(width: pot.width * 1.6, height: pot.height * 1.3)
+            .scaleEffect(1 + 0.5 * flash)
             .position(x: pot.midX, y: pot.maxY)
     }
 
     /// In two parts: what is in the pot stands between its back and its front. It trembles while it pops.
     private func pot(_ name: String, _ r: CGRect, _ now: Date, _ e: Double) -> some View {
         let t = now.timeIntervalSince(begun), shake = hot && e < 0 ? 1.0 : 0
+        let since = now.timeIntervalSince(start), jump = hot && since < 0.34 ? 16 * sin(since / 0.34 * .pi) : 0
         return Image(name).resizable().frame(width: r.width, height: r.height)
             .rotationEffect(.degrees(shake * 0.7 * sin(t * 47)))
-            .position(x: r.midX + shake * 0.8 * sin(t * 61), y: r.midY)
+            .position(x: r.midX + shake * 0.8 * sin(t * 61), y: r.midY - jump)
             .opacity(1 - Self.clamp(e / 0.3))
             .allowsHitTesting(false)
     }
 
     private static let grains: [Image] = (1...4).map { Image("Corn\($0)") }
-    private static let popped: [Image] = KernelArt.largeImages.map { Image(uiImage: $0) }
     private static func chance(_ i: Int, _ salt: Double) -> Double { let v = sin(Double(i) * 12.9898 + salt * 78.233) * 43758.5453; return v - v.rounded(.down) }
 
     /// Handfuls are thrown in from the sides of the screen, never from under the poster. What lies in the pot hops as it gets warm.
     private func corn(_ p: Place, _ now: Date) -> some View {
         let t = now.timeIntervalSince(begun), stop = hot ? start.timeIntervalSince(begun) : .infinity
         return Canvas { ctx, size in
-            let pictures = Self.grains.map { ctx.resolve($0) }, white = Self.popped.map { ctx.resolve($0) }
+            let pictures = Self.grains.map { ctx.resolve($0) }
             func draw(_ i: Int, _ x: Double, _ y: Double, _ turn: Double, _ side: Double) {
                 var c = ctx
                 c.translateBy(x: x, y: y)
@@ -188,29 +199,13 @@ struct WaitingShow: View {
                     draw(i, from + (to - from) * s, y0 - up * s + (y1 - y0 + up) * s * s, 6.28 * Self.chance(i, 7) + (right ? -5 : 5) * s, side)
                 }
             }
-            // Now and then one is ready before the others, and jumps out over the edge.
-            let reach = Double(p.pot.width)
-            for n in 0..<30 {
-                let u = n + luck, at = 2.2 + Double(n) * 4.6 + 1.8 * Self.chance(u, 21), s = t - at
-                if at > t || at > stop { break }
-                guard s < 1.3 else { continue }
-                let way: Double = wide || Self.chance(u, 22) > 0.5 ? 1 : -1, speed = reach * (0.86 + 0.16 * Self.chance(u, 23)), rise = 330 + 50 * Self.chance(u, 24)
-                let x = middle + way * (reach * 0.12 + speed * s), y = rim - rise * s + 540 * s * s
-                let big = reach * 0.15 * min(1, 0.35 + s * 7)
-                var c = ctx
-                c.opacity = 1 - Self.clamp((y - Double(p.pot.midY)) / Double(p.pot.height * 0.6))
-                c.translateBy(x: x, y: y)
-                c.rotate(by: .radians(6.28 * Self.chance(u, 25) + way * 5 * s))
-                let picture = white[(n + luck) % max(1, white.count)], shape = picture.size.height / max(1, picture.size.width)
-                c.draw(picture, in: CGRect(x: -big / 2, y: -big * shape / 2, width: big, height: big * shape))
-            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
     private func layer(_ front: Bool, _ size: CGSize, _ now: Date, _ e: Double) -> some View {
-        PopcornLayer(world: world, front: front, start: start, stop: finale, now: now, origin: Double(place(size).pot.midY))
+        PopcornLayer(world: world, front: front, start: hot ? start : .distantFuture, stop: finale, now: now, origin: Double(place(size).pot.midY))
             .opacity(1 - Self.clamp((e - 0.2) / 0.7))
     }
 
@@ -227,13 +222,13 @@ struct WaitingShow: View {
 
     /// Moves the popcorn along with every frame, and lets the hand feel the first of it.
     private func popcorn(_ size: CGSize, _ now: Date) {
-        guard hot else { return }
+        guard trouble == nil else { return }
         world.popping = finale == nil
         world.posterThere = finale == nil
         world.advance(to: now, width: Double(size.width), height: Double(size.height), poster: place(size).pot)
         let events = world.takeEvents()
         guard finale == nil, events.popped + events.landed > 0 else { return }
-        let fade = exp(-now.timeIntervalSince(start) * 0.3), strength = events.landed > 0 ? 0.7 : fade > 0.1 ? 0.6 * fade : 0
+        let fade = exp(-now.timeIntervalSince(start) * 0.3), strength = !hot ? 0.4 : events.landed > 0 ? 0.7 : fade > 0.1 ? 0.6 * fade : 0
         if strength > 0 { DispatchQueue.main.async { Haptics.pop(strength) } }
     }
 

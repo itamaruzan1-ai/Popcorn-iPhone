@@ -140,7 +140,7 @@ struct PlayerPage: View {
             .preferredColorScheme(.dark)
         }
         .onAppear {
-            PopcornDelegate.turns = [.landscape, .portrait]
+            if !Pad.on { PopcornDelegate.turns = [.landscape, .portrait] }
             rest()
         }
         .alert("להמשיך בטלוויזיה?", isPresented: $askTV) {
@@ -410,7 +410,7 @@ struct PlayerPage: View {
                     if model.stage == .on {
                         key("tv", "להמשיך בטלוויזיה") { askTV = true }
                         if model.engine?.floats == true { key("pip.enter", "חלון צף") { model.float() } }
-                        key("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) }
+                        if !Pad.on { key("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) } }
                         key("lock", "נעילת המסך") {
                             locked = true
                             model.say("המסך נעול")

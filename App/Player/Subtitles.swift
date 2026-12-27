@@ -265,7 +265,7 @@ struct SubtitleText: View {
         if !text.isEmpty {
             // A line with Hebrew in it runs from right to left, also when it opens with a name in English.
             Text(text.split(separator: "\n").map { (SubtitleFile.rightToLeft(String($0)) ? "\u{2067}" : "\u{2068}") + $0 + "\u{2069}" }.joined(separator: "\n"))
-                .font(.system(size: max(15, min(screen.width, screen.height) * 0.056) * style.size, weight: style.bold == true ? .heavy : .semibold))
+                .font(.system(size: max(15, min(screen.width, screen.height) * (Pad.on ? 0.042 : 0.056)) * style.size, weight: style.bold == true ? .heavy : .semibold))
                 .foregroundStyle(SubtitleStyle.colors[min(max(0, style.color), SubtitleStyle.colors.count - 1)].color)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)

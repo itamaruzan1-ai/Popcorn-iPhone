@@ -19,12 +19,13 @@ final class NetState: @unchecked Sendable {
     }
 }
 
-/// The pages stand upright; only the player turns.
+/// On the phone the pages stand upright; only the player turns.
 final class PopcornDelegate: NSObject, UIApplicationDelegate {
-    @MainActor static var turns: UIInterfaceOrientationMask = .portrait
+    @MainActor static var turns: UIInterfaceOrientationMask = Pad.on ? .all : .portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.turns }
 
     @MainActor static func turn(_ to: UIInterfaceOrientationMask, now: UIInterfaceOrientationMask? = nil) {
+        guard !Pad.on else { return }          // an iPad is turned by hand, and every page fits both ways
         turns = to
         for s in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
             for w in s.windows {
