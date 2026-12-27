@@ -13,6 +13,7 @@ enum Prefs {
     static var next: Bool { d.object(forKey: "autoNext") as? Bool ?? true }
     static var sync: Bool { d.object(forKey: "autoSync") as? Bool ?? true }
     static var original: Bool { d.object(forKey: "originalSound") as? Bool ?? true }
+    static var floats: Bool { d.object(forKey: "autoFloat") as? Bool ?? true }
     static var behind: Bool { d.object(forKey: "playBehind") as? Bool ?? false }
 }
 
@@ -56,6 +57,7 @@ final class PlayerModel: ObservableObject {
     @Published var filled = false { didSet { engine?.fill(filled) } }
     @Published var rate = 1.0 { didSet { engine?.speed(rate); tellPhone() } }
     @Published private(set) var floating = false
+    @Published private(set) var standing = false        // the app is being left: the words are already in the small frames
     @Published private(set) var synced = false          // by itself, from the track inside the video
     @Published var delay = 0.0 { didSet { engine?.subtitles(style, delay: delay) } }
     @Published var style = SubtitleStyle.saved {
@@ -231,7 +233,8 @@ final class PlayerModel: ObservableObject {
         ownChoice = chosen || (ownChoice && source == s)
         soundSet = false
         let at = from ?? (stage == .on || stage == .starting ? clock.time : Watched.shared.spot(match, episode))
-        let apple = s.isApple && !apart.contains(s.id)
+        // Apple's window has no place for the add-ons' words. Where the film should go on in a window with them, mpv plays from the start.
+        let apple = s.isApple && !apart.contains(s.id) && !(Prefs.floats && !Prefs.language.isEmpty && s.url.pathExtension.lowercased() != "m3u8")
         begunAt = at
         begun = Date()
         length = 0
@@ -553,6 +556,8 @@ final class PlayerModel: ObservableObject {
         }
         let n = NotificationCenter.default
         listeners = [
+            n.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.leaving(true) } },
+            n.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.leaving(false) } },
             n.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.behind(true) } },
             n.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.behind(false) } },
             n.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -566,9 +571,27 @@ final class PlayerModel: ObservableObject {
         ]
     }
 
+    /// A swipe up: the film goes on in the floating window.
+    private func leaving(_ on: Bool) {
+        guard let m = engine as? MPVEngine else { return }
+        if on { if Prefs.floats && stage == .on && !paused { m.leaving(true) } } else { m.leaving(false) }
+        standing = m.standing
+    }
+
     private func behind(_ on: Bool) {
         keep()
-        guard let m = engine as? MPVEngine, !m.behind(on) else { return }
+        guard let m = engine as? MPVEngine else { return }
+        if on && m.standing {
+            // The phone opens the window by itself in a moment. If it didn't (the screen was locked, or it isn't allowed), the film waits.
+            let time = UIApplication.shared.beginBackgroundTask()
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if m.standing && UIApplication.shared.applicationState == .background && !Prefs.behind { m.pause() }
+                UIApplication.shared.endBackgroundTask(time)
+            }
+            return
+        }
+        guard !m.behind(on) else { return }
         if on && !Prefs.behind { m.pause() }
         m.picture(!on)
     }

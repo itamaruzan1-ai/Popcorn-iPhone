@@ -16,6 +16,8 @@ private func onMain<T: Sendable>(_ f: @MainActor () -> T) -> T {
 final class Floater: NSObject {
     let layer = AVSampleBufferDisplayLayer()
     fileprivate(set) var on = false             // the window is open, or on its way
+    private(set) var ready = false              // the frames are here; the phone opens the window when the app is left
+    var open: Bool { controller?.isPictureInPictureActive == true }
     var started: () -> Void = {}
     var ended: () -> Void = {}
     var failed: () -> Void = {}
@@ -29,25 +31,21 @@ final class Floater: NSObject {
     override init() {
         super.init()
         layer.videoGravity = .resizeAspect
-        layer.backgroundColor = UIColor.black.cgColor
-        layer.isHidden = true
+        layer.isHidden = true               // and clear: until the first frame the page's own picture shows through
         let out = layer.sampleBufferRenderer
         press.output = { sample in
             if out.status == .failed || out.requiresFlushToResumeDecoding { out.flush() }
             out.enqueue(sample)
         }
-        press.first = { [weak self] in Task { @MainActor in self?.open() } }
+        press.first = { [weak self] in Task { @MainActor in self?.openNow() } }
     }
 
     /// The frames are asked for; the window opens with the first of them.
     func begin() {
         on = true
+        ready = false
+        prepare()
         layer.isHidden = false
-        if controller == nil {
-            let c = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: self))
-            c.delegate = self
-            controller = c
-        }
         press.waitForFirst()
         attempt?.cancel()
         attempt = Task {
@@ -56,7 +54,25 @@ final class Floater: NSObject {
         }
     }
 
-    private func open() {
+    /// The controller has to be there before the app is left: only then does the phone open the window by itself.
+    func prepare() {
+        guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        let c = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: self))
+        c.delegate = self
+        c.canStartPictureInPictureAutomaticallyFromInline = true
+        controller = c
+    }
+
+    /// The app is being left. The frames begin to come now; whoever only looked at the notifications comes back to the page.
+    func standBy() {
+        prepare()
+        ready = true
+        layer.isHidden = false
+        controller?.invalidatePlaybackState()
+    }
+    func standDown() { ready = false }
+
+    private func openNow() {
         guard on else { return }
         controller?.invalidatePlaybackState()
         Task {
@@ -88,11 +104,13 @@ extension Floater: AVPictureInPictureControllerDelegate, AVPictureInPictureSampl
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
         onMain {
             attempt?.cancel()
+            on = true
+            ready = false
             started()
         }
     }
     nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        onMain { giveUp() }
+        onMain { if !ready { giveUp() } }
     }
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
         onMain {

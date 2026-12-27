@@ -15,6 +15,7 @@ struct SettingsPage: View {
     @AppStorage("autoNext") private var next = true
     @AppStorage("originalSound") private var original = true
     @AppStorage("autoSync") private var sync = true
+    @AppStorage("autoFloat") private var float = true
     @AppStorage("playBehind") private var behind = false
 
     var body: some View {
@@ -59,6 +60,7 @@ struct SettingsPage: View {
                 }
                 Section("נגן") {
                     Toggle("לעבור לבד לפרק הבא", isOn: $next)
+                    Toggle("חלון צף כשיוצאים מהאפליקציה", isOn: $float)
                     Toggle("להמשיך לשמוע כשהאפליקציה ברקע", isOn: $behind)
                     Toggle("תמיד בשמע המקורי", isOn: $original)
                     Toggle("לסנכרן כתוביות לבד", isOn: $sync)

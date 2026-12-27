@@ -448,7 +448,7 @@ final class MPVEngine: PlayerEngine {
     private func heard(_ e: EngineEvent) {
         switch e {
         case .time(let t): now.time = t
-        case .ready(let l): now.length = l; floater.refresh()
+        case .ready(let l): now.length = l; floater.prepare(); floater.refresh()
         case .paused(let p): now.paused = p; floater.refresh()
         default: break
         }
@@ -458,6 +458,23 @@ final class MPVEngine: PlayerEngine {
     func float() {
         if floater.on { return floater.stop() }
         floater.begin()
+        small()
+    }
+
+    /// The app is about to be left, or it was only a look at the notifications.
+    func leaving(_ on: Bool) {
+        if on {
+            guard !floater.on, !floater.ready, !now.paused, now.length > 0, floats else { return }
+            floater.standBy()
+            small()
+        } else if floater.ready {
+            floater.standDown()
+            if !floater.open { back() }
+        }
+    }
+    var standing: Bool { floater.ready }
+
+    private func small() {
         core?.frames(true) { [weak self] bright in
             Task { @MainActor in
                 self?.bright = bright
@@ -484,13 +501,14 @@ final class MPVEngine: PlayerEngine {
         fill(filled)
         Task {
             try? await Task.sleep(nanoseconds: 700_000_000)     // until the page has its picture again
-            if !floater.on { floater.hide() }
+            if !floater.on && !floater.ready { floater.hide() }
         }
     }
 
     /// true: it goes on in its window, and nothing else is to be done.
     func behind(_ on: Bool) -> Bool {
         if on { return floater.on }
+        if floater.ready { leaving(false); return true }
         if away { back(); return true }
         if floater.on { floater.stop(); return true }
         return false
@@ -521,7 +539,7 @@ final class MPVEngine: PlayerEngine {
         look()
     }
     private func look() {
-        let s = style, small = floater.on
+        let s = style, small = floater.on || floater.ready
         core?.set("sub-scale", String(format: "%.2f", small ? s.pip ?? SubtitleStyle.usualPip : s.size))
         core?.set("sub-color", small && bright ? "#999999" : SubtitleStyle.colors[min(max(0, s.color), SubtitleStyle.colors.count - 1)].hex)
         core?.set("sub-pos", "\(Int(100 - s.height * 100))")
