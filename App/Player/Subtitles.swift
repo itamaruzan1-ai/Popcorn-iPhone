@@ -96,7 +96,7 @@ enum SubtitleFile {
     static func parse(_ raw: String) -> [Cue] {
         let s = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let cues = s.contains("[Events]") ? ass(s) : s.contains("-->") ? srt(s) : frames(s)
-        return cues.filter { !$0.text.isEmpty && $0.to > $0.from }.sorted { $0.from < $1.from }
+        return sided(cues.filter { !$0.text.isEmpty && $0.to > $0.from }.sorted { $0.from < $1.from })
     }
 
     /// "01:02:03,450", "02:03.450", "1:02:03.45"
@@ -110,18 +110,64 @@ enum SubtitleFile {
         s.replacingOccurrences(of: #"\{\\?[^}]*\}|</?[^>]+>"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&quot;", with: "\"")
-            .split(separator: "\n").map { straight($0.trimmingCharacters(in: .whitespaces)) }.filter { !$0.isEmpty }.joined(separator: "\n")
+            .split(separator: "\n").map { $0.replacingOccurrences(of: "[\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    /// Many Hebrew files were written for players that only know left to right: the full stop stands before the sentence,
-    /// or hidden marks turn it around. Here the direction is known, so the words are put in their true order.
-    static func straight(_ s: String) -> String {
-        let t = s.replacingOccurrences(of: "[\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        guard rightToLeft(t), let r = t.range(of: "^(\\.{3}|…)?[.,!?:;]+", options: .regularExpression) else { return t }
-        let head = String(t[r]), rest = t[r.upperBound...].trimmingCharacters(in: .whitespaces)
-        // "...ואז" goes on from the line before.
-        if head == "..." || head == "…" || rest.isEmpty || rest.last.map({ ".,!?:;…".contains($0) }) == true { return t }
-        return rest + String(head.reversed())
+    private static let marks = CharacterSet(charactersIn: ".,!?:;\u{2026}"), dashes = CharacterSet(charactersIn: "-\u{2013}\u{2014}")
+
+    /// Many Hebrew files were written for players that only know left to right: what ends the sentence stands before it, and the dash
+    /// that opens it stands after it. One line alone doesn't always tell ("...ואז" may be right), so the whole file is asked first.
+    static func sided(_ cues: [Cue]) -> [Cue] {
+        var before = 0, after = 0, dashBefore = 0, dashAfter = 0
+        for c in cues {
+            for l in c.text.split(separator: "\n") where rightToLeft(String(l)) {
+                let p = parts(String(l))
+                if !p.head.isEmpty && !dots(p.head) { before += 1 }
+                if !p.tail.isEmpty && !dots(p.tail) { after += 1 }
+                if p.dashHead { dashBefore += 1 }
+                if p.dashTail { dashAfter += 1 }
+            }
+        }
+        let turned = before >= 2 && before > after, dashTurned = turned && dashAfter > dashBefore
+        return cues.map { c in
+            let lines = c.text.split(separator: "\n").map { straight(String($0), turned: turned, dashTurned: dashTurned) }
+            return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"))
+        }
+    }
+
+    private static func dots(_ s: String) -> Bool { s == "\u{2026}" || (s.count > 1 && s.allSatisfy { $0 == "." }) }
+
+    /// "- ?מה קורה..." → a dash, "?", the words, "..."
+    private static func parts(_ line: String) -> (dashHead: Bool, head: String, words: String, tail: String, dashTail: Bool) {
+        func within(_ c: Character, _ set: CharacterSet) -> Bool { c.unicodeScalars.allSatisfy(set.contains) }
+        var s = Substring(line)
+        let first = s.first.map { within($0, dashes) } ?? false
+        if first { s = s.dropFirst().drop { $0 == " " } }
+        let last = s.last.map { within($0, dashes) } ?? false
+        if last { s = s.dropLast(); while s.last == " " { s = s.dropLast() } }
+        let head = s.prefix { within($0, marks) }
+        s = s.dropFirst(head.count).drop { $0 == " " }
+        let tail = String(s.reversed().prefix { within($0, marks) }.reversed())
+        s = s.dropLast(tail.count)
+        return (first, String(head), s.trimmingCharacters(in: .whitespaces), tail, last)
+    }
+
+    static func straight(_ line: String, turned: Bool = false, dashTurned: Bool = false) -> String {
+        guard rightToLeft(line) else { return line }
+        let p = parts(line)
+        guard !p.words.isEmpty else { return line }
+        var head = "", tail = p.tail, dashHead = p.dashHead, dashTail = p.dashTail
+        if turned {
+            tail = String(p.head.reversed())
+            // A line that already ends well in such a file was written by hand.
+            if dots(p.tail) || !p.head.isEmpty { head = p.tail } else { tail += p.tail }
+            if dashTail && !dashHead && (dashTurned || line.hasSuffix(" -")) { dashHead = true; dashTail = false }
+        } else if p.head.isEmpty || dots(p.head) || !p.tail.isEmpty {
+            return line
+        } else {
+            tail = String(p.head.reversed())
+        }
+        return (dashHead ? "- " : "") + head + p.words + tail + (dashTail ? "-" : "")
     }
     static func rightToLeft(_ s: String) -> Bool { s.range(of: "[\\p{Hebrew}\\p{Arabic}]", options: .regularExpression) != nil }
 

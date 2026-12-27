@@ -309,6 +309,23 @@ private final class MPVCore: @unchecked Sendable {
     }
 
     /// The same film, from the same place, through the other output.
+    /// Dolby Vision keeps its colors in a way only the graphics chip's side of mpv understands; made by the processor they come out
+    /// green and purple. Profile 5 goes through a table (tools/dolby.py) into ordinary colors. The others have a usual picture underneath.
+    private func plainColors(_ m: OpaquePointer, _ s: inout FramePress.Shape) -> String? {
+        guard text(m, "video-params/colormatrix") == "dolbyvision" else { return nil }
+        let table = Bundle.main.bundlePath + "/Tables/dolby.cube"
+        guard text(m, "current-tracks/video/dolby-vision-profile") == "5", FileManager.default.fileExists(atPath: table) else {
+            return "format=dolbyvision=no:colormatrix=bt.2020-ncl"
+        }
+        s.pq = false
+        s.hlg = false
+        let same = "in_color_matrix=bt2020:in_range=pc:out_range=pc", squeeze = { (k: String) in "(val-32768)*\(k)+32768" }
+        let steps = ["scale=\(s.width):\(s.height):flags=bilinear:out_color_matrix=bt2020:\(same)", "format=yuv444p16",
+                     "lutyuv=y=\(squeeze("0.6")):u=\(squeeze("0.2")):v=\(squeeze("0.2"))", "scale=\(same)", "format=gbrp16",
+                     "lut3d=file=\(table):interp=tetrahedral", "format=gbrp"]
+        return "lavfi=[\(steps.joined(separator: ","))],format=dolbyvision=no:gamma=bt.1886:primaries=bt.709"
+    }
+
     func frames(_ on: Bool, then: @escaping @Sendable (Bool) -> Void) {
         queue.async {
             guard let m = self.mpv, on != self.apart else { return then(false) }
@@ -322,14 +339,17 @@ private final class MPVCore: @unchecked Sendable {
                 let light = self.text(m, "video-params/gamma")
                 s.pq = light == "pq"
                 s.hlg = light == "hlg"
+                let filter = self.plainColors(m, &s)
                 guard self.press.attach(m, s) else { return then(false) }
                 self.apart = true
                 mpv_set_property_string(m, "panscan", "0")
                 mpv_set_property_string(m, "hwdec", "videotoolbox-copy")
+                if let filter, mpv_set_property_string(m, "vf", filter) < 0 { mpv_set_property_string(m, "vf", "") }
                 mpv_set_property_string(m, "vo", "libmpv")
                 then(s.pq)
             } else {
                 self.apart = false
+                mpv_set_property_string(m, "vf", "")
                 mpv_set_property_string(m, "hwdec", "videotoolbox")
                 mpv_set_property_string(m, "vo", "gpu-next")
                 then(false)
