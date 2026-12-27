@@ -89,8 +89,10 @@ struct PlayerPage: View {
     @State private var fastLocked = false
     @State private var askTV = false
     @State private var beside = false           // there is room for a panel next to the picture
-    private var card: Panel? { beside ? sheet : nil }
-    private var keysOn: Bool { shown && !locked && !curtain && card == nil }
+    /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
+    private var card: Panel? { beside && sheet == .sources ? sheet : nil }
+    private var menu: Panel? { sheet == .words || sheet == .sound ? sheet : nil }
+    private var keysOn: Bool { shown && !locked && !curtain && card == nil && sheet != .episodes }
 
     enum Panel: String, Identifiable { case sources, words, sound, episodes; var id: String { rawValue } }
     private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
@@ -103,8 +105,8 @@ struct PlayerPage: View {
                 VolumeKnob().frame(width: 100, height: 30).clipped().allowsHitTesting(false)       // under the picture, where nobody sees it
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
-                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on)
-                        .padding(.trailing, card == nil ? 0 : Self.cardSize(g.size).width + 24) }
+                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes)
+                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? 300 : 0) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.floating { Label("הסרט בחלון הצף", systemImage: "pip.enter").font(.headline).foregroundStyle(.white.opacity(0.7)).allowsHitTesting(false).offset(y: 80) }
                 if model.waiting && model.stage == .on { Filling(clock: model.clock) }
@@ -121,9 +123,11 @@ struct PlayerPage: View {
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
                 if let p = card { sidePanel(p, g.size) }
+                if let m = menu { smallMenu(m, g.size) }
+                if sheet == .episodes { episodes(g.size) }
             }
             .onChange(of: g.size, initial: true) { _, s in beside = Pad.on || s.width > s.height }
-            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: card)
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: sheet)
         }
         .ignoresSafeArea()
         .environment(\.layoutDirection, .leftToRight)       // time runs from left to right, also in Hebrew
@@ -131,12 +135,12 @@ struct PlayerPage: View {
         .statusBarHidden(!shown)
         .persistentSystemOverlays(shown ? .automatic : .hidden)
         .preferredColorScheme(.dark)
-        .sheet(item: Binding(get: { beside ? nil : sheet }, set: { if !beside { sheet = $0 } }), onDismiss: rest) { p in
-            panel(p)
-            .environment(\.layoutDirection, .rightToLeft)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .preferredColorScheme(.dark)
+        .sheet(isPresented: Binding(get: { sheet == .sources && !beside }, set: { if !$0 && !beside { sheet = nil } }), onDismiss: rest) {
+            SourcesPanel(model: model) { sheet = nil; rest() }
+                .environment(\.layoutDirection, .rightToLeft)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(.dark)
         }
         .onAppear {
             if !Pad.on { PopcornDelegate.turns = [.landscape, .portrait] }
@@ -159,33 +163,54 @@ struct PlayerPage: View {
         }
     }
 
-    @ViewBuilder private func panel(_ p: Panel) -> some View {
-        switch p {
-        case .sources: SourcesPanel(model: model) { sheet = nil; rest() }
-        case .words: WordsPanel(model: model)
-        case .sound: SoundPanel(model: model)
-        case .episodes: EpisodesPanel(model: model) { sheet = nil; rest() }
+    private func away() { sheet = nil; rest() }
+    /// Anywhere outside puts it away.
+    private var outside: some View { Color.black.opacity(0.001).onTapGesture(perform: away).accessibilityHidden(true) }
+
+    /// Right above the two keys that open it. The film and the keys stay as they are.
+    private func smallMenu(_ p: Panel, _ size: CGSize) -> some View {
+        let wide = size.width > size.height, side = max(20, max(Self.edges.left, Self.edges.right) + (wide ? 12 : 0)), foot = wide ? 78 : Self.edges.bottom + 64
+        return ZStack(alignment: .bottomTrailing) {
+            outside
+            Group { if p == .words { WordsMenu(model: model) } else { SoundMenu(model: model) } }
+                .environment(\.layoutDirection, .rightToLeft)
+                .frame(width: 290)
+                .frame(maxHeight: min(460, size.height - foot - 18), alignment: .bottom)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.trailing, side)
+                .padding(.bottom, foot)
         }
+        .frame(width: size.width, height: size.height)
+        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: 0.92, y: 0.86)).combined(with: .opacity))
     }
+
+    private func episodes(_ size: CGSize) -> some View {
+        ZStack(alignment: .bottom) {
+            outside
+            LinearGradient(colors: [.clear, .black.opacity(0.55), .black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
+                .frame(height: min(size.height, Pad.size(330))).allowsHitTesting(false)
+            EpisodeStrip(model: model, side: max(20, max(Self.edges.left, Self.edges.right) + 4), close: away)
+                .padding(.bottom, max(14, Self.edges.bottom))
+                .environment(\.layoutDirection, .rightToLeft)
+        }
+        .frame(width: size.width, height: size.height)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
     private static func cardSize(_ s: CGSize) -> CGSize {
         CGSize(width: min(Pad.on ? 430 : 370, s.width * 0.46), height: min(640, s.height - (Pad.on ? 120 : 24)))
     }
     /// The film goes on beside it. A tap on the film puts it away.
     private func sidePanel(_ p: Panel, _ size: CGSize) -> some View {
         let c = Self.cardSize(size), side = max(16, max(Self.edges.left, Self.edges.right) - 12)
-        func away() { sheet = nil; rest() }
         return ZStack(alignment: .trailing) {
-            Color.black.opacity(0.001).onTapGesture(perform: away).accessibilityHidden(true)
-            panel(p)
+            outside
+            SourcesPanel(model: model) { sheet = nil; rest() }
                 .environment(\.closePanel, away)
                 .environment(\.layoutDirection, .rightToLeft)
                 .scrollContentBackground(.hidden)
-                .background(Color(white: 0.08).opacity(0.5))
-                .background(.ultraThinMaterial)
                 .frame(width: c.width, height: c.height)
-                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 0.7).allowsHitTesting(false))
-                .shadow(color: .black.opacity(0.4), radius: 24)
+                .glassCard(28)
                 .padding(.trailing, side)
         }
         .frame(width: size.width, height: size.height)
@@ -444,9 +469,12 @@ struct PlayerPage: View {
                             .padding(.trailing, 6)
                     }
                     if model.stage == .on {
-                        key("tv", "להמשיך בטלוויזיה") { askTV = true }
-                        key(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
-                        if model.engine?.floats == true { key("pip.enter", "חלון צף") { model.float() } }
+                        HStack(spacing: 0) {
+                            bare("tv", "להמשיך בטלוויזיה") { askTV = true }
+                            bare(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
+                            if model.engine?.floats == true { bare("pip.enter", "חלון צף") { model.float() } }
+                        }
+                        .padding(.horizontal, 5).plateKey(Capsule())
                     }
                 }
                 .padding(.top, wide ? 22 : edges.top + 6)
@@ -497,12 +525,22 @@ struct PlayerPage: View {
     }
     @ViewBuilder private var lists: some View {
         key("list.bullet.rectangle", "מקורות") { sheet = .sources }
-        if model.isTV { key("square.stack.fill", "כל הפרקים") { sheet = .episodes } }
+        if model.isTV {
+            Text("פרקים").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 44).plateKey(Capsule())
+                .press("כל הפרקים") { hiding?.cancel(); sheet = .episodes }
+        }
         if let n = model.next { key("forward.end.fill", "הפרק הבא") { model.go(n) } }
     }
-    @ViewBuilder private var tracks: some View {
-        key("waveform", "קול") { sheet = .sound }
-        key("captions.bubble", "כתוביות") { sheet = .words }
+    private var tracks: some View {
+        HStack(spacing: 0) {
+            bare("waveform", "קול") { sheet = .sound }
+            bare("captions.bubble", "כתוביות") { sheet = .words }
+        }
+        .padding(.horizontal, 5).plateKey(Capsule())
+    }
+    private func bare(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 46, height: 44).contentShape(Rectangle())
+            .press(name) { rest(); action() }
     }
 
     private func key(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
@@ -555,14 +593,16 @@ private struct Words: View {
     let style: SubtitleStyle
     let screen: CGSize
     let lifted: Bool            // above the keys while they are shown
+    let strip: Bool             // above the episodes
     var body: some View {
         VStack {
             Spacer()
             SubtitleText(text: clock.words, style: style, screen: screen)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, max(screen.height * style.height, lifted ? (screen.width > screen.height ? 128 : 220) : 0))
+        .padding(.bottom, max(screen.height * style.height, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
         .animation(.easeOut(duration: 0.2), value: lifted)
+        .animation(.easeOut(duration: 0.3), value: strip)
         .allowsHitTesting(false)
     }
 }
@@ -706,32 +746,329 @@ private extension View {
     func plateKey<S: InsettableShape>(_ shape: S) -> some View {
         background(shape.fill(Color(white: 0.1).opacity(0.66))).overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.7).allowsHitTesting(false))
     }
+    /// Liquid Glass, a little dark so that white words are read over a bright scene.
+    @ViewBuilder func glassCard(_ corner: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        if #available(iOS 26.0, *) {
+            self.clipShape(shape).glassEffect(.regular.tint(.black.opacity(0.42)), in: shape)
+        } else {
+            self.background(Color(white: 0.08).opacity(0.5)).background(.ultraThinMaterial).clipShape(shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.7).allowsHitTesting(false))
+                .shadow(color: .black.opacity(0.4), radius: 24)
+        }
+    }
 }
 
 // MARK: - panels
 
-private struct EpisodesPanel: View {
+/// The episodes along the bottom, each with a picture out of it, while the film goes on above them.
+private struct EpisodeStrip: View {
     @ObservedObject var model: PlayerModel
-    let done: () -> Void
+    let side: CGFloat
+    let close: () -> Void
+    @State private var season = 0
+    @State private var list: [Episode]?
+    @State private var failed = false
+
+    private let wide = Pad.size(196)
+
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if let id = model.match.tmdb, !model.seasons.isEmpty {
-                        EpisodesView(show: id, seasons: model.seasons, busy: false, scrollTo: { target in withAnimation { proxy.scrollTo(target, anchor: .center) } }) { e in
-                            Haptics.click()
-                            done()
-                            if e.id != model.episode?.id { model.go(e) }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(model.seasons, id: \.self) { s in
+                                Text("עונה \(s)").font(.system(size: 15, weight: .semibold)).foregroundStyle(s == season ? .black : .white)
+                                    .padding(.horizontal, 16).frame(height: 38)
+                                    .background { if s == season { Capsule().fill(.white) } }
+                                    .plateKey(Capsule())
+                                    .press("עונה \(s)") { withAnimation(.easeOut(duration: 0.2)) { season = s } }
+                                    .id(s)
+                            }
                         }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                    } else { ProgressView().padding(60) }
+                        .padding(.leading, side)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: season) { _, s in withAnimation { proxy.scrollTo(s, anchor: .center) } }
+                }
+                Image(systemName: "xmark").font(.system(size: 14, weight: .bold)).foregroundStyle(.white).frame(width: 38, height: 38).plateKey(Circle())
+                    .press("סגירה", close)
+                    .padding(.trailing, side)
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        if let list { ForEach(list) { card($0).id($0.id) } }
+                        else if failed { Text("לא הצלחתי להביא את הפרקים").foregroundStyle(.white.opacity(0.7)).frame(height: wide * 9 / 16) }
+                        else { ForEach(0..<5, id: \.self) { _ in Shimmer(corner: 14).frame(width: wide, height: wide * 9 / 16) } }
+                    }
+                    .padding(.horizontal, side)
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: wide * 9 / 16 + 74)
+                .onChange(of: list) { _, l in
+                    guard l != nil, let e = model.episode, e.season == season else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(e.id, anchor: .center) }
                 }
             }
-            .navigationTitle(model.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .closeKey()
         }
+        .onAppear { season = model.episode?.season ?? model.seasons.first ?? 1 }
+        .task(id: season) {
+            guard season > 0, let show = model.match.tmdb else { return }
+            list = nil
+            failed = false
+            let l = await Episodes.load(show: show, season: season)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { list = l; failed = l == nil }
+        }
+    }
+
+    private func card(_ e: Episode) -> some View {
+        let here = e.id == model.episode?.id
+        return Button {
+            Haptics.click()
+            close()
+            if !here { model.go(e) }
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Color(white: 0.16)
+                    .frame(width: wide, height: wide * 9 / 16)
+                    .overlay { if e.still != nil { Poster(url: e.still, points: wide) } }
+                    .overlay(alignment: .bottom) { LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom).frame(height: 54) }
+                    .overlay(alignment: .bottomLeading) {
+                        HStack(spacing: 6) {
+                            Image(systemName: here ? "waveform" : "play.fill").font(.system(size: 10, weight: .bold))
+                            Text(["פרק \(e.number)", e.minutes.flatMap { $0 > 0 ? "\($0) דק׳" : nil }].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(.white).padding(10)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(here ? 1 : 0.16), lineWidth: here ? 2.5 : 0.7))
+                Text(e.name ?? "פרק \(e.number)").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                Text(e.aired ? e.story ?? e.shortDate ?? "" : e.shortDate.map { "ישודר ב-\($0)" } ?? "עוד לא שודר").font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).lineLimit(2).multilineTextAlignment(.leading)
+            }
+            .frame(width: wide, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TileStyle())
+        .disabled(!e.aired)
+        .opacity(e.aired ? 1 : 0.45)
+        .accessibilityLabel("\(e.label) \(e.name ?? "")")
+    }
+}
+
+// MARK: the small menus
+
+/// As tall as what is in it, and it scrolls only when there is no room.
+private struct MenuBox<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            rows
+            ScrollView { rows }.scrollIndicators(.hidden)
+        }
+        .glassCard(26)
+    }
+    private var rows: some View { VStack(alignment: .leading, spacing: 0) { content() }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading) }
+}
+
+private struct MenuTitle: View {
+    let text: String
+    var back: (() -> Void)?
+    var body: some View {
+        HStack(spacing: 8) {
+            if back != nil { Image(systemName: "chevron.backward").font(.system(size: 13, weight: .bold)) }
+            Text(text).font(.system(size: 14, weight: .semibold))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.white.opacity(back == nil ? 0.5 : 0.85))
+        .padding(.horizontal, 20).frame(height: 36).contentShape(Rectangle())
+        .onTapGesture { if let back { Haptics.tick(); back() } }
+        .accessibilityAddTraits(back == nil ? .isHeader : .isButton)
+    }
+}
+
+private struct MenuRow: View {
+    let name: String
+    var more: String?
+    var on = false
+    var opens = false
+    let action: () -> Void
+    var body: some View {
+        Button { Haptics.tick(); action() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).opacity(on ? 1 : 0).frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                    if let more, !more.isEmpty { Text(more).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+                if opens { Image(systemName: "chevron.forward").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.6)) }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minHeight: more?.isEmpty == false ? 50 : 42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(TileStyle())
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+private struct MenuLine: View { var body: some View { Rectangle().fill(.white.opacity(0.14)).frame(height: 0.7).padding(.horizontal, 20).padding(.vertical, 6) } }
+
+private struct SoundMenu: View {
+    @ObservedObject var model: PlayerModel
+    var body: some View {
+        MenuBox {
+            MenuTitle(text: "קול")
+            let sounds = model.tracks.filter { $0.kind == .audio }
+            if sounds.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
+            ForEach(sounds) { t in MenuRow(name: Language.name(t.language), more: t.name, on: t.on) { model.pick(t) } }
+        }
+    }
+}
+
+/// On or off, and three small pages: which words, their timing, and how they look. All in the same place, never a page of its own.
+private struct WordsMenu: View {
+    enum Page { case main, which, timing, lines, look }
+    @ObservedObject var model: PlayerModel
+    @State private var page = Page.main
+    @State private var every = false            // all languages
+    @State private var last: (track: Track?, outer: OuterSubtitle?)     // to turn on again what was turned off
+
+    init(model: PlayerModel) {
+        self.model = model
+        _last = State(initialValue: (nil, nil))
+    }
+
+    private var all: [Track] { model.tracks.filter { $0.kind == .subtitle } }
+    private var mine: String { Prefs.language.isEmpty ? "he" : Prefs.language }
+    /// The owner's language; English only where there is none in it.
+    private var shown: Set<String> { all.contains { $0.language == mine } || model.outer.contains { $0.language == mine } ? [mine] : ["en"] }
+    private var inside: [Track] { every ? all : all.filter { shown.contains($0.language) || $0.on } }
+    private var outer: [OuterSubtitle] { every ? model.outer : model.outer.filter { shown.contains($0.language) || $0 == model.picked } }
+    private var on: Bool { model.picked != nil || all.contains(where: \.on) }
+    private var current: String {
+        if let p = model.picked { return [Language.name(p.language), p.addon].joined(separator: " · ") }
+        return all.first(where: \.on).map { Language.name($0.language) + " · בתוך הסרטון" } ?? "ללא"
+    }
+
+    var body: some View {
+        MenuBox {
+            switch page {
+            case .main: main
+            case .which: which
+            case .timing: timing
+            case .lines: lines
+            case .look: look
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: page)
+    }
+    private func open(_ p: Page) { page = p }
+
+    @ViewBuilder private var main: some View {
+        MenuTitle(text: "כתוביות")
+        MenuRow(name: "פעילות", on: on) { turnOn() }
+        MenuRow(name: "כבויות", on: !on) {
+            if on { last = (all.first(where: \.on), model.picked) }
+            model.pick(nil as OuterSubtitle?)
+        }
+        MenuLine()
+        MenuRow(name: "שפה", more: current, opens: true) { open(.which) }
+        MenuRow(name: "סנכרון", more: model.delay == 0 ? "מסונכרן" : String(format: "%.1f שנ׳ %@", abs(model.delay), model.delay > 0 ? "מאוחר" : "מוקדם"), opens: true) { open(.timing) }
+        MenuRow(name: "סגנון", more: "גודל \(Int((model.style.size * 100).rounded()))% · \(SubtitleStyle.colors[min(max(0, model.style.color), SubtitleStyle.colors.count - 1)].name)", opens: true) { open(.look) }
+    }
+    private func turnOn() {
+        guard !on else { return }
+        if let o = last.outer { model.pick(o) } else if let t = last.track { model.pick(t) }
+        else if let t = inside.first { model.pick(t) } else if let o = outer.first { model.pick(o) } else { model.say("אין כתוביות לסרטון הזה") }
+    }
+
+    @ViewBuilder private var which: some View {
+        MenuTitle(text: "שפה") { open(.main) }
+        ForEach(inside) { t in MenuRow(name: Language.name(t.language), more: ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), on: t.on) { model.pick(t) } }
+        ForEach(outer) { s in MenuRow(name: Language.name(s.language), more: [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), on: model.picked == s) { model.pick(s) } }
+        if !every && model.outer.count + all.count > outer.count + inside.count {
+            MenuLine()
+            MenuRow(name: "שפות אחרות") { every = true }
+        }
+    }
+
+    @ViewBuilder private var timing: some View {
+        MenuTitle(text: "סנכרון") { open(.main) }
+        HStack(spacing: 6) {
+            shift(-0.5)
+            shift(-0.1)
+            VStack(spacing: 0) {
+                Text(model.delay == 0 ? "0" : (model.delay > 0 ? "+" : "−") + String(format: "%.1f", abs(model.delay))).font(.system(size: 19, weight: .bold, design: .rounded)).monospacedDigit()
+                Text(model.delay == 0 ? "שניות" : model.delay > 0 ? "מאוחר יותר" : "מוקדם יותר").font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
+            }
+            .frame(maxWidth: .infinity)
+            shift(0.1)
+            shift(0.5)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        MenuLine()
+        MenuRow(name: "סנכרון אוטומטי", more: said, on: { if case .done = model.fitting { return true } else { return false } }()) { model.fit(asked: true) }
+            .disabled(model.picked == nil || model.fitting == .working)
+            .opacity(model.picked == nil ? 0.5 : 1)
+        if model.canChoose { MenuRow(name: "לפי מה שאומרים עכשיו", opens: true) { open(.lines) } }
+        if model.delay != 0 { MenuRow(name: "איפוס") { model.shift(0) } }
+    }
+    private var said: String {
+        switch model.fitting {
+        case .working: return "משווה לסרטון…"
+        case .done(let by): return abs(by) < 0.25 ? "כבר היו במקום" : "הוזזו ב-\(String(format: "%.1f", abs(by))) שניות"
+        case .none(let why): return why
+        case .idle: return model.picked == nil ? "הכתוביות שבתוך הסרטון כבר מסונכרנות" : "לפי הזמנים שבתוך הסרטון"
+        }
+    }
+    private func shift(_ d: Double) -> some View {
+        Button { Haptics.tick(); model.shift(model.delay + d) } label: {
+            Text((d > 0 ? "+" : "−") + abs(d).formatted()).font(.system(size: 14, weight: .semibold, design: .rounded))
+                .frame(width: 42, height: 38).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.14)))
+        }
+        .buttonStyle(TileStyle())
+        .accessibilityLabel(d > 0 ? "לאחר ב-\(d.formatted()) שניות" : "להקדים ב-\(abs(d).formatted()) שניות")
+    }
+
+    /// The lines around this moment. The one that is heard is pressed, and the rest follow it.
+    @ViewBuilder private var lines: some View {
+        MenuTitle(text: "מה אומרים עכשיו?") { open(.timing) }
+        let t = model.clock.time - model.delay, near = model.around.filter { abs($0.from - t) < 40 }
+        ForEach(Array(near.enumerated()), id: \.offset) { _, c in
+            Button { Haptics.strong(); model.now(c); open(.timing) } label: {
+                Text(c.text).font(.system(size: 14)).foregroundStyle(.white).multilineTextAlignment(.leading).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 8).contentShape(Rectangle())
+            }
+            .buttonStyle(TileStyle())
+        }
+    }
+
+    @ViewBuilder private var look: some View {
+        MenuTitle(text: "סגנון") { open(.main) }
+        VStack(spacing: 7) { StyleBars(style: $model.style) }.padding(.horizontal, 12)
+        HStack(spacing: 12) {
+            ForEach(SubtitleStyle.colors.indices, id: \.self) { i in
+                Button { Haptics.tick(); model.style.color = i } label: {
+                    Circle().fill(SubtitleStyle.colors[i].color).frame(width: 26, height: 26)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 2).padding(-4).opacity(model.style.color == i ? 1 : 0))
+                }
+                .buttonStyle(TileStyle())
+                .accessibilityLabel(SubtitleStyle.colors[i].name)
+            }
+            Spacer()
+            Button { Haptics.tick(); model.style.bold = !(model.style.bold == true) } label: {
+                Text("עבה").font(.system(size: 14, weight: .heavy)).foregroundStyle(model.style.bold == true ? .black : .white).padding(.horizontal, 14).frame(height: 32)
+                    .background(Capsule().fill(.white.opacity(model.style.bold == true ? 1 : 0.14)))
+            }
+            .buttonStyle(TileStyle())
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        MenuRow(name: "חזרה לסגנון הרגיל") { model.style = SubtitleStyle() }
     }
 }
 
@@ -838,142 +1175,6 @@ private struct SourcesPanel: View {
     }
 }
 
-private struct WordsPanel: View {
-    @ObservedObject var model: PlayerModel
-    @State private var every = false            // all languages
-    @State private var tab = 0
-
-    private var all: [Track] { model.tracks.filter { $0.kind == .subtitle } }
-    /// The owner's language; English only where there is none in it.
-    private var shown: Set<String> {
-        let mine = Prefs.language.isEmpty ? "he" : Prefs.language
-        return all.contains { $0.language == mine } || model.outer.contains { $0.language == mine } ? [mine] : ["en"]
-    }
-    private var inside: [Track] { every ? all : all.filter { shown.contains($0.language) || $0.on } }
-    private var outer: [OuterSubtitle] { every ? model.outer : model.outer.filter { shown.contains($0.language) || $0 == model.picked } }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Picker("", selection: $tab) {
-                    Text("כתוביות").tag(0)
-                    Text("סנכרון").tag(1)
-                    Text("מראה").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-                if tab == 0 { Section {
-                    choice("ללא כתוביות", nil, model.picked == nil && !all.contains(where: \.on)) { model.pick(nil) }
-                    ForEach(inside) { t in choice(Language.name(t.language), ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), t.on) { model.pick(t) } }
-                    ForEach(outer) { s in choice(Language.name(s.language), [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), model.picked == s) { model.pick(s) } }
-                    if !every && model.outer.count + all.count > outer.count + inside.count { Button("שפות אחרות") { every = true }.font(.footnote) }
-                } }
-                if tab == 1 { Section {
-                    Button { model.fit(asked: true) } label: {
-                        HStack {
-                            Label("סנכרון אוטומטי", systemImage: "wand.and.stars")
-                            Spacer()
-                            switch model.fitting {
-                            case .working: ProgressView()
-                            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                            default: EmptyView()
-                            }
-                        }
-                    }
-                    .disabled(model.picked == nil || model.fitting == .working)
-                } footer: {
-                    switch model.fitting {
-                    case .working: Text("משווה את הכתוביות לסרטון…")
-                    case .done(let by): Text(abs(by) < 0.25 ? "הכתוביות כבר היו במקום." : "הכתוביות הוזזו ב-\(String(format: "%.1f", abs(by))) שניות \(by > 0 ? "קדימה" : "אחורה"), לאורך כל הסרט.")
-                    case .none(let why): Text(why)
-                    case .idle: Text(model.picked == nil ? "הסנכרון הוא לכתוביות שמגיעות מהתוספים. אלה שבתוך הסרטון כבר מסונכרנות." : "לפי הזמנים של הכתוביות שבתוך הסרטון, בכל שפה.")
-                    }
-                }
-                Section("תיקון ידני") {
-                    HStack(spacing: 6) {
-                        shift(-0.5)
-                        shift(-0.1)
-                        VStack(spacing: 1) {
-                            Text(model.delay == 0 ? "0" : (model.delay > 0 ? "+" : "−") + String(format: "%.1f", abs(model.delay))).font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
-                            Text(model.delay == 0 ? "שניות" : model.delay > 0 ? "מאוחר יותר" : "מוקדם יותר").font(.caption2).foregroundStyle(Color.secondary)
-                        }
-                        .frame(maxWidth: .infinity)
-                        shift(0.1)
-                        shift(0.5)
-                    }
-                    if model.canChoose { NavigationLink("לפי שורה: לוחצים על מה שאומרים עכשיו") { LinesPanel(model: model) } }
-                    if model.synced { Label("סונכרן לבד לפי הכתוביות שבתוך הסרטון", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(Color.secondary) }
-                    if model.delay != 0 { Button("איפוס") { model.shift(0) } }
-                } }
-                if tab == 2 { StyleSection(style: $model.style) }
-            }
-            .navigationTitle("כתוביות")
-            .navigationBarTitleDisplayMode(.inline)
-            .closeKey()
-        }
-    }
-
-    private func shift(_ d: Double) -> some View {
-        Button {
-            Haptics.tick()
-            model.shift(model.delay + d)
-        } label: {
-            Text((d > 0 ? "+" : "−") + abs(d).formatted()).font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(.white)
-                .frame(width: 46, height: 40).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.14)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(d > 0 ? "לאחר ב-\(d.formatted()) שניות" : "להקדים ב-\(abs(d).formatted()) שניות")
-    }
-
-    private func choice(_ name: String, _ more: String?, _ on: Bool, _ action: @escaping () -> Void) -> some View {
-        Button {
-            Haptics.tick()
-            action()
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).foregroundStyle(Color.primary)
-                    if let more, !more.isEmpty { Text(more).font(.caption).foregroundStyle(Color.secondary).lineLimit(2) }
-                }
-                Spacer()
-                if on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-            }
-        }
-    }
-}
-
-/// The lines around this moment. The one that is heard is pressed, and the rest follow it.
-private struct LinesPanel: View {
-    @ObservedObject var model: PlayerModel
-    @State private var lines: [Cue] = []
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            List(Array(lines.enumerated()), id: \.offset) { i, c in
-                Button {
-                    Haptics.strong()
-                    model.now(c)
-                } label: {
-                    HStack(alignment: .top, spacing: 12) {
-                        Text(clockText(c.from + model.delay)).font(.caption).monospacedDigit().foregroundStyle(Color.secondary).frame(width: 58, alignment: .leading)
-                        Text(c.text).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
-                    }
-                }
-                .id(i)
-            }
-            .onAppear {
-                lines = model.around
-                let t = model.clock.time - model.delay
-                if let i = lines.lastIndex(where: { $0.from <= t }) { DispatchQueue.main.async { proxy.scrollTo(i, anchor: .center) } }
-            }
-        }
-        .modifier(SeeThrough())
-        .navigationTitle("מה אומרים עכשיו?")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 /// A value that is its own slider: the name is written inside, and a finger that goes sideways fills it.
 private struct FillBar: View {
     let name: String
@@ -1041,6 +1242,18 @@ private struct FillBar: View {
     }
 }
 
+private struct StyleBars: View {
+    @Binding var style: SubtitleStyle
+    var body: some View {
+        FillBar("גודל", $style.size, 0.6...2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
+        FillBar("בהירות", Binding(get: { style.light ?? 1 }, set: { style.light = $0 }), 0.3...1, 0.05) { "\(Int(($0 * 100).rounded()))%" }
+        FillBar("היסט אנכי", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
+        FillBar("קו מתאר", Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), 0...2, 0.1) { $0 < 0.05 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
+        FillBar("רקע", $style.back, 0...0.9, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
+        FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
+    }
+}
+
 struct StyleSection: View {
     @Binding var style: SubtitleStyle
     var body: some View {
@@ -1051,14 +1264,7 @@ struct StyleSection: View {
             }
             .frame(height: 92)
             .listRowInsets(EdgeInsets())
-            Group {
-                FillBar("גודל", $style.size, 0.6...2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
-                FillBar("בהירות", Binding(get: { style.light ?? 1 }, set: { style.light = $0 }), 0.3...1, 0.05) { "\(Int(($0 * 100).rounded()))%" }
-                FillBar("היסט אנכי", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
-                FillBar("קו מתאר", Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), 0...2, 0.1) { $0 < 0.05 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
-                FillBar("רקע", $style.back, 0...0.9, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
-                FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
-            }
+            StyleBars(style: $style)
             .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
             .listRowSeparator(.hidden)
             Toggle("אותיות עבות", isOn: Binding(get: { style.bold == true }, set: { style.bold = $0 }))
@@ -1066,36 +1272,6 @@ struct StyleSection: View {
                 ForEach(SubtitleStyle.colors.indices, id: \.self) { Text(SubtitleStyle.colors[$0].name).tag($0) }
             }
             Button("חזרה למראה הרגיל") { style = SubtitleStyle() }
-        }
-    }
-}
-
-private struct SoundPanel: View {
-    @ObservedObject var model: PlayerModel
-    var body: some View {
-        NavigationStack {
-            List {
-                let sounds = model.tracks.filter { $0.kind == .audio }
-                if sounds.isEmpty { Text("אין מידע על פסי הקול").foregroundStyle(Color.secondary) }
-                ForEach(sounds) { t in
-                    Button {
-                        Haptics.tick()
-                        model.pick(t)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Language.name(t.language)).foregroundStyle(Color.primary)
-                                if !t.name.isEmpty { Text(t.name).font(.caption).foregroundStyle(Color.secondary) }
-                            }
-                            Spacer()
-                            if t.on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("קול")
-            .navigationBarTitleDisplayMode(.inline)
-            .closeKey()
         }
     }
 }
