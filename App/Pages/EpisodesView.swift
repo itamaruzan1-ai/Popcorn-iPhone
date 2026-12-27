@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Seasons and episodes in the page of a series; a tap asks where to open it.
+/// Seasons and episodes in the page of a series; a tap plays it.
 /// Shown only when asked for (the button next to the main one).
 struct EpisodesView: View {
     let show: Int
@@ -8,6 +8,7 @@ struct EpisodesView: View {
     let busy: Bool
     let scrollTo: (String) -> Void
     let play: (Episode) -> Void
+    @Environment(\.openTitle) private var title
 
     @State private var season: Int
     @State private var picked = false           // chose a season by hand
@@ -133,6 +134,9 @@ struct EpisodesView: View {
         }
         .buttonStyle(TileStyle())
         .disabled(busy || !e.aired)
+        .contextMenu {
+            if e.aired, let title { EpisodeMenu(match: title, episode: e) }
+        }
         .opacity(e.aired ? 1 : 0.45)
         .accessibilityLabel("הפעלת \(e.label)")
     }

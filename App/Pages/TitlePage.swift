@@ -67,6 +67,7 @@ struct TitlePage: View {
                         Haptics.click()
                         play(e)
                     }
+                    .environment(\.openTitle, match)
                     .id("episodes")
                     .transition(.opacity)
                 }
@@ -98,7 +99,7 @@ struct TitlePage: View {
                 PlayKey(match: match, play: { play(nil) }) {
                     HStack(spacing: 10) {
                         if busy { ProgressView().tint(.black) } else { Image(systemName: "play.fill") }
-                        Text(busy ? "פותח…" : "פתיחה ב-Nuvio").lineLimit(1).minimumScaleFactor(0.8)
+                        Text(busy ? "פותח…" : "הפעלה").lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.black)
@@ -107,7 +108,7 @@ struct TitlePage: View {
                     .background(Capsule().fill(.white))
                 }
                 .disabled(busy)
-                TVKey(match: match, size: 54)
+                MoreKey(match: match, size: 54)
                 if !seasons.isEmpty {
                     Button {
                         Haptics.tick()

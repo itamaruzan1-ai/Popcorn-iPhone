@@ -1,11 +1,14 @@
 import SwiftUI
 
-/// פופקורן: what to watch, on the iPhone. A title opens in Nuvio on this phone, or on the TV through the remote app.
+/// פופקורן: what to watch, on the iPhone. A title plays here, from the owner's add-ons; on the TV through the remote app; or in Nuvio.
 @main
 struct PopcornApp: App {
+    @UIApplicationDelegateAdaptor(PopcornDelegate.self) private var delegate
+
     var body: some Scene {
         WindowGroup {
             WatchTodayView()
+                .playerHost()
                 .handoffAlert()
                 .preferredColorScheme(.dark)
                 .environment(\.layoutDirection, .rightToLeft)
@@ -20,20 +23,4 @@ final class Store: Sendable {
     let tmdbKey = "cec4c021a8399b5679d58056647adc22"
     let haptics = true
     let liquidGlass = true
-}
-
-/// Nuvio tells nothing about what is watched on this phone, so this stays empty. The pages ask it.
-@MainActor
-final class Watched {
-    static let shared = Watched()
-    struct Entry {
-        let match: MediaMatch
-        var minutes: Double
-        var last: Date
-        var seen: [String: Double]
-        var finished: Int
-        var weight: Double
-    }
-    let entries: [String: Entry] = [:]
-    let changes = 0
 }

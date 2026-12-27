@@ -1,0 +1,714 @@
+import AVFoundation
+import SwiftUI
+
+/// Opens the player over everything.
+@MainActor
+final class PlayerCenter: ObservableObject {
+    static let shared = PlayerCenter()
+    @Published var request: PlayRequest?
+    @Published var settings = false
+    @Published var noAddons: MediaMatch?
+
+    func play(_ m: MediaMatch, episode: Episode? = nil, choose: Bool = false) {
+        Haptics.click()
+        guard AddonStore.shared.addons.contains(where: \.on) else {
+            noAddons = m
+            return
+        }
+        request = PlayRequest(match: m, episode: episode, choose: choose)
+    }
+}
+
+extension View {
+    /// The player, the settings, and what to do before there are add-ons.
+    func playerHost() -> some View { modifier(PlayerHost()) }
+}
+
+private struct PlayerHost: ViewModifier {
+    @ObservedObject private var center = PlayerCenter.shared
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(item: $center.request) { PlayerPage(request: $0) }
+            .sheet(isPresented: $center.settings) { SettingsPage() }
+            .alert("עוד אין תוספים", isPresented: Binding(get: { center.noAddons != nil }, set: { if !$0 { center.noAddons = nil } }), presenting: center.noAddons) { m in
+                Button("הוספת תוסף") { center.settings = true }
+                Button("פתיחה ב-Nuvio") { Handoff.shared.toPhone(m) }
+                Button("ביטול", role: .cancel) {}
+            } message: { _ in
+                Text("הנגן של פופקורן מקבל את הסרטונים מהתוספים שמוסיפים בהגדרות.")
+            }
+    }
+}
+
+/// A light, with no buttons in it: the engine's own picture.
+private struct EngineSurface: UIViewRepresentable {
+    let engine: any PlayerEngine
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.backgroundColor = .black
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    func updateUIView(_ v: UIView, context: Context) {
+        let mine = engine.view
+        guard mine.superview !== v else { return }
+        v.subviews.forEach { $0.removeFromSuperview() }
+        mine.frame = v.bounds
+        mine.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        v.addSubview(mine)
+    }
+}
+
+private func clockText(_ s: Double) -> String {
+    let t = Int(max(0, s.isFinite ? s : 0))
+    return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+}
+
+struct PlayerPage: View {
+    @StateObject private var model: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var shown = true             // the keys
+    @State private var locked = false
+    @State private var sheet: Panel?
+    @State private var hiding: Task<Void, Never>?
+    @State private var hand: Hand?              // what a finger is doing now
+    @State private var flash: (forward: Bool, seconds: Double, id: Int)?
+    @State private var fast = false
+    @State private var before = 1.0             // the speed before a long press
+
+    enum Panel: String, Identifiable { case sources, words, sound; var id: String { rawValue } }
+    private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
+
+    init(request: PlayRequest) { _model = StateObject(wrappedValue: PlayerModel(request)) }
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack {
+                Color.black
+                if let e = model.engine { EngineSurface(engine: e) }
+                Words(clock: model.clock, style: model.style, screen: g.size, lifted: shown && model.stage == .on)
+                touch(g.size)
+                if model.stage != .on { WaitingPage(model: model, choose: { sheet = .sources }) }
+                if model.waiting && model.stage == .on { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
+                feedback
+                if shown && !locked { keys(g.size, Self.edges).transition(.opacity) }
+                if locked && shown { unlock.transition(.opacity) }
+                if let r = model.remark { remark(r) }
+                VolumeKnob().frame(width: 1, height: 1)
+            }
+        }
+        .ignoresSafeArea()
+        .environment(\.layoutDirection, .leftToRight)       // time runs from left to right, also in Hebrew
+        .background(Color.black.ignoresSafeArea())
+        .statusBarHidden(!shown)
+        .persistentSystemOverlays(shown ? .automatic : .hidden)
+        .preferredColorScheme(.dark)
+        .sheet(item: $sheet, onDismiss: rest) { p in
+            Group {
+                switch p {
+                case .sources: SourcesPanel(model: model) { sheet = nil }
+                case .words: WordsPanel(model: model)
+                case .sound: SoundPanel(model: model)
+                }
+            }
+            .environment(\.layoutDirection, .rightToLeft)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
+        }
+        .onAppear {
+            PopcornDelegate.turn([.landscape, .portrait], now: .landscapeRight)
+            rest()
+        }
+        .onChange(of: model.closing) { _, on in if on { leave() } }
+        .onChange(of: model.paused) { _, on in if on { withAnimation { shown = true } } else { rest() } }
+        .onChange(of: model.stage) { _, s in
+            if s == .choosing { sheet = .sources }
+            if s == .on { rest() }
+        }
+    }
+
+    private func leave() {
+        model.close()
+        PopcornDelegate.turn(.portrait)
+        dismiss()
+    }
+
+    /// The keys leave by themselves while something plays.
+    private func rest() {
+        hiding?.cancel()
+        hiding = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, !model.paused, sheet == nil, hand == nil, model.stage == .on else { return }
+            withAnimation(.easeOut(duration: 0.25)) { shown = false }
+        }
+    }
+
+    // MARK: fingers
+
+    /// A tap shows the keys, two on a side jump, a hand across seeks, up and down on the left is the light and on the right the volume,
+    /// a long press runs at double speed, and two fingers fill the screen.
+    private func touch(_ size: CGSize) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2, coordinateSpace: .local) { p in
+                guard !locked, model.stage == .on else { return }
+                if p.x < size.width * 0.35 { hop(-1) } else if p.x > size.width * 0.65 { hop(1) } else { Haptics.click(); model.toggle() }
+            }
+            .onTapGesture {
+                withAnimation(.easeOut(duration: 0.2)) { shown.toggle() }
+                if shown { rest() }
+            }
+            .gesture(drag(size), including: locked || model.stage != .on ? .subviews : .all)
+            .simultaneousGesture(MagnifyGesture().onEnded { v in
+                guard !locked, model.stage == .on else { return }
+                let on = v.magnification > 1
+                if model.filled != on { Haptics.tick(); model.filled = on; model.say(on ? "ממלא את המסך" : "התמונה המלאה") }
+            })
+            // The finger that stays after the long press is followed until it leaves.
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.45, maximumDistance: 14).sequenced(before: DragGesture(minimumDistance: 0))
+                .onChanged { v in
+                    guard case .second(true, _) = v, !fast, !locked, model.stage == .on, !model.paused, hand == nil else { return }
+                    before = model.rate
+                    fast = true
+                    model.rate = 2
+                    Haptics.strong()
+                }
+                .onEnded { _ in
+                    if fast { fast = false; model.rate = before }
+                })
+            .accessibilityLabel("נגן")
+    }
+
+    private func hop(_ sign: Double) {
+        Haptics.click()
+        let same = flash?.forward == (sign > 0)
+        let seconds = (same ? flash?.seconds ?? 0 : 0) + Prefs.jump, id = (flash?.id ?? 0) + 1
+        withAnimation(.easeOut(duration: 0.15)) { flash = (sign > 0, seconds, id) }
+        model.jump(sign * Prefs.jump)
+        Task {
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            if flash?.id == id { withAnimation(.easeOut(duration: 0.25)) { flash = nil } }
+        }
+    }
+
+    private func drag(_ size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { v in
+                // The very edges belong to the phone.
+                guard !fast, v.startLocation.y > 30, v.startLocation.y < size.height - 30 else { return }
+                if hand == nil {
+                    if abs(v.translation.width) > abs(v.translation.height) {
+                        guard model.length > 0 else { return }
+                        hand = Hand(kind: .seek, from: model.clock.time, now: model.clock.time)
+                    } else if v.startLocation.x < size.width / 2 {
+                        hand = Hand(kind: .light, from: Double(UIScreen.main.brightness), now: Double(UIScreen.main.brightness))
+                    } else {
+                        hand = Hand(kind: .volume, from: Double(VolumeKnob.level), now: Double(VolumeKnob.level))
+                    }
+                    Haptics.tick()
+                }
+                guard var h = hand else { return }
+                switch h.kind {
+                case .seek:
+                    // The whole width is a few minutes, whatever the length.
+                    h.now = min(model.length, max(0, h.from + v.translation.width / size.width * min(300, max(90, model.length / 8))))
+                case .light:
+                    h.now = min(1, max(0, h.from - v.translation.height / (size.height * 0.8)))
+                    UIScreen.main.brightness = h.now
+                case .volume:
+                    h.now = min(1, max(0, h.from - v.translation.height / (size.height * 0.8)))
+                    VolumeKnob.level = Float(h.now)
+                }
+                hand = h
+            }
+            .onEnded { _ in
+                if let h = hand, h.kind == .seek { model.seek(h.now) }
+                withAnimation(.easeOut(duration: 0.2)) { hand = nil }
+                if shown { rest() }
+            }
+    }
+
+    /// What the finger is doing, in the middle or at the top.
+    @ViewBuilder private var feedback: some View {
+        ZStack {
+            if let h = hand {
+                switch h.kind {
+                case .seek:
+                    VStack(spacing: 4) {
+                        Text(clockText(h.now)).font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
+                        Text((h.now >= h.from ? "+" : "−") + clockText(abs(h.now - h.from))).font(.headline).foregroundStyle(.white.opacity(0.7)).monospacedDigit()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 14)
+                    .glassKey(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                case .light: meter(h.now < 0.34 ? "sun.min.fill" : "sun.max.fill", h.now)
+                case .volume: meter(h.now <= 0.001 ? "speaker.slash.fill" : h.now < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill", h.now)
+                }
+            }
+            if let f = flash {
+                HStack {
+                    if f.forward { Spacer() }
+                    VStack(spacing: 6) {
+                        Image(systemName: f.forward ? "forward.fill" : "backward.fill").font(.system(size: 26, weight: .bold))
+                        Text("\(Int(f.seconds)) שנ׳").font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(width: 130, height: 130)
+                    .background(Circle().fill(.white.opacity(0.16)))
+                    .padding(.horizontal, 50)
+                    if !f.forward { Spacer() }
+                }
+                .transition(.opacity)
+            }
+            if fast {
+                VStack {
+                    Label("מהירות כפולה", systemImage: "forward.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 16).frame(height: 36).glassKey(Capsule())
+                    Spacer()
+                }
+                .padding(.top, 24)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func meter(_ symbol: String, _ v: Double) -> some View {
+        VStack {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).frame(width: 24)
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.25))
+                        Capsule().fill(.white).frame(width: g.size.width * v)
+                    }
+                }
+                .frame(width: 130, height: 6)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(height: 44)
+            .glassKey(Capsule())
+            Spacer()
+        }
+        .padding(.top, 24)
+    }
+
+    private func remark(_ s: String) -> some View {
+        VStack {
+            Text(s).font(.subheadline.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 18).frame(height: 40).glassKey(Capsule())
+            Spacer()
+        }
+        .padding(.top, 70)
+        .allowsHitTesting(false)
+        .transition(.opacity)
+    }
+
+    // MARK: keys
+
+    /// The page lies under the notch and the corners, so the window is asked where they are.
+    private static var edges: UIEdgeInsets {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }?.safeAreaInsets ?? .zero
+    }
+
+    private func keys(_ size: CGSize, _ edges: UIEdgeInsets) -> some View {
+        let wide = size.width > size.height, side = max(20, max(edges.left, edges.right) + (wide ? 12 : 0))
+        return ZStack {
+            LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .clear, location: 0.3), .init(color: .clear, location: 0.6),
+                                   .init(color: .black.opacity(0.75), location: 1)], startPoint: .top, endPoint: .bottom)
+                .allowsHitTesting(false)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    key("xmark", "סגירה") { leave() }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.title).font(.headline).lineLimit(1)
+                        if let s = model.subtitle { Text(s).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
+                    }
+                    .foregroundStyle(.white)
+                    Spacer(minLength: 8)
+                    if model.stage == .on {
+                        AirPlayKey().frame(width: 44, height: 44).glassKey(Circle()).accessibilityLabel("AirPlay")
+                        if model.engine?.floats == true { key("pip.enter", "חלון צף") { model.engine?.float() } }
+                        key("lock", "נעילת המסך") {
+                            locked = true
+                            model.say("המסך נעול")
+                            rest()
+                        }
+                    }
+                }
+                .padding(.top, wide ? 22 : edges.top + 6)
+                Spacer()
+                if model.stage == .on {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            key("captions.bubble", "כתוביות") { sheet = .words }
+                            key("waveform", "קול") { sheet = .sound }
+                            key("list.bullet.rectangle", "מקורות") { sheet = .sources }
+                            speed
+                            key(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
+                            Spacer(minLength: 0)
+                            if let n = model.next {
+                                Button {
+                                    Haptics.click()
+                                    model.go(n)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "forward.end.fill")
+                                        if wide { Text("הפרק הבא").lineLimit(1) }
+                                    }
+                                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                                    .padding(.horizontal, 15).frame(height: 44).glassKey(Capsule())
+                                }
+                                .buttonStyle(TileStyle())
+                                .accessibilityLabel("הפרק הבא")
+                            }
+                        }
+                        SeekBar(clock: model.clock, length: model.length, seek: { model.seek($0) }, touched: { hiding?.cancel() }, left: rest)
+                    }
+                    .padding(.bottom, wide ? 18 : edges.bottom + 8)
+                }
+            }
+            .padding(.horizontal, side)
+            if model.stage == .on && !model.waiting {
+                HStack(spacing: wide ? 64 : 40) {
+                    big("gobackward.\(Int(Prefs.jump))", 30, "אחורה") { model.jump(-Prefs.jump) }
+                    big(model.paused ? "play.fill" : "pause.fill", 44, model.paused ? "נגן" : "עצור") { model.toggle() }
+                    big("goforward.\(Int(Prefs.jump))", 30, "קדימה") { model.jump(Prefs.jump) }
+                }
+            }
+        }
+    }
+
+    private func key(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.click()
+            rest()
+            action()
+        } label: {
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 44, height: 44).glassKey(Circle())
+        }
+        .buttonStyle(TileStyle())
+        .accessibilityLabel(name)
+    }
+
+    private func big(_ symbol: String, _ size: CGFloat, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.click()
+            rest()
+            action()
+        } label: {
+            Image(systemName: symbol).font(.system(size: size, weight: .semibold)).foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: size + 40, height: size + 40).glassKey(Circle())
+        }
+        .buttonStyle(TileStyle())
+        .accessibilityLabel(name)
+    }
+
+    private var speed: some View {
+        Menu {
+            Picker("מהירות", selection: $model.rate) {
+                ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { Text($0 == 1 ? "רגילה" : "×\($0.formatted())").tag($0) }
+            }
+        } label: {
+            Text("×\(model.rate.formatted())").font(.system(size: 15, weight: .bold)).foregroundStyle(.white).frame(width: 52, height: 44).glassKey(Capsule())
+        }
+        .accessibilityLabel("מהירות")
+    }
+
+    private var unlock: some View {
+        VStack {
+            Spacer()
+            Button {
+                Haptics.strong()
+                withAnimation { locked = false }
+                rest()
+            } label: {
+                Label("פתיחת הנעילה", systemImage: "lock.open.fill").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 22).frame(height: 50).glassKey(Capsule())
+            }
+            .buttonStyle(TileStyle())
+        }
+        .padding(.bottom, 36)
+    }
+}
+
+/// The words of the add-ons' subtitles, over the picture.
+private struct Words: View {
+    @ObservedObject var clock: PlayerClock
+    let style: SubtitleStyle
+    let screen: CGSize
+    let lifted: Bool            // above the keys while they are shown
+    var body: some View {
+        VStack {
+            Spacer()
+            SubtitleText(text: clock.words, style: style, screen: screen)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, max(screen.height * style.height, lifted ? 122 : 0))
+        .animation(.easeOut(duration: 0.2), value: lifted)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct SeekBar: View {
+    @ObservedObject var clock: PlayerClock
+    let length: Double
+    let seek: (Double) -> Void
+    let touched: () -> Void
+    let left: () -> Void
+    @State private var held: Double?
+
+    var body: some View {
+        let now = held ?? clock.time
+        HStack(spacing: 12) {
+            Text(clockText(now)).frame(minWidth: 46, alignment: .leading)
+            GeometryReader { g in
+                let w = g.size.width, part = length > 0 ? min(1, max(0, now / length)) : 0, ready = length > 0 ? min(1, max(0, clock.buffered / length)) : 0
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    Capsule().fill(.white.opacity(0.3)).frame(width: w * ready)
+                    Capsule().fill(.white).frame(width: w * part)
+                }
+                .frame(height: held == nil ? 6 : 12)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        guard length > 0 else { return }
+                        if held == nil { Haptics.tick(); touched() }
+                        withAnimation(.interactiveSpring) { held = min(1, max(0, v.location.x / w)) * length }
+                    }
+                    .onEnded { _ in
+                        if let h = held { seek(h) }
+                        withAnimation(.easeOut(duration: 0.2)) { held = nil }
+                        left()
+                    })
+            }
+            .frame(height: 34)
+            Text("−" + clockText(length - now)).frame(minWidth: 52, alignment: .trailing)
+        }
+        .font(.system(size: 13, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("מיקום בסרט")
+        .accessibilityValue(clockText(clock.time))
+        .accessibilityAdjustableAction { seek(clock.time + ($0 == .increment ? 30 : -30)) }
+    }
+}
+
+/// Before the picture: the title, and what is happening.
+private struct WaitingPage: View {
+    @ObservedObject var model: PlayerModel
+    let choose: () -> Void
+
+    var body: some View {
+        ZStack {
+            Ambient(url: model.match.poster)
+            VStack(spacing: 18) {
+                Poster(url: model.match.poster, points: 90)
+                    .frame(width: 90, height: 135)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
+                VStack(spacing: 6) {
+                    Text(model.title).font(.title3.bold())
+                    if let s = model.subtitle { Text(s).font(.subheadline).foregroundStyle(.white.opacity(0.7)) }
+                }
+                if case .trouble(let text) = model.stage {
+                    Text(text).font(.callout).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.85))
+                    HStack(spacing: 10) {
+                        small("ניסיון נוסף") { model.again() }
+                        if !model.sources.isEmpty { small("מקורות", choose) }
+                        small("פתיחה ב-Nuvio") { Handoff.shared.toPhone(model.match, episode: model.episode) }
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(.white)
+                        Text(model.stage == .starting ? "מתחיל…" : model.stage == .choosing ? "בחירת מקור" : "מחפש מקורות…").font(.callout)
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                    if !model.sources.isEmpty { small("בחירת מקור", choose) }
+                }
+            }
+            .environment(\.layoutDirection, .rightToLeft)
+            .foregroundStyle(.white)
+            .padding(30)
+        }
+    }
+
+    private func small(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 18).frame(height: 42).glassKey(Capsule())
+        }
+        .buttonStyle(TileStyle())
+    }
+}
+
+// MARK: - panels
+
+private struct SourcesPanel: View {
+    @ObservedObject var model: PlayerModel
+    let done: () -> Void
+    @State private var lines = 0                // 0: all
+    @State private var addon = ""
+
+    private var addons: [String] { model.sources.map(\.addon).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+    private var shown: [Source] { model.sources.filter { (lines == 0 || $0.facts.lines == lines) && (addon.isEmpty || $0.addon == addon) } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if model.sources.isEmpty {
+                    HStack { Text(model.pending > 0 ? "מחפש מקורות…" : "אין מקורות"); Spacer(); if model.pending > 0 { ProgressView() } }.foregroundStyle(.secondary)
+                }
+                ForEach(shown) { s in
+                    Button {
+                        Haptics.click()
+                        model.play(s)
+                        done()
+                    } label: { row(s) }
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 8) {
+                    Picker("איכות", selection: $lines) {
+                        Text("הכול").tag(0)
+                        Text("4K").tag(2160)
+                        Text("1080p").tag(1080)
+                        Text("720p").tag(720)
+                    }
+                    .pickerStyle(.segmented)
+                    if addons.count > 1 {
+                        Picker("תוסף", selection: $addon) {
+                            Text("כל התוספים").tag("")
+                            ForEach(addons, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            .navigationTitle("מקורות · \(model.sources.count)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("סיום", action: done) } }
+        }
+    }
+
+    private func row(_ s: Source) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach([s.facts.quality, s.facts.hdr, s.facts.codec, s.facts.sound].compactMap { $0 }, id: \.self) { t in
+                    Text(t).font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(.white.opacity(0.14)))
+                }
+                Spacer(minLength: 0)
+                if let z = s.sizeText { Text(z).font(.caption).foregroundStyle(.secondary) }
+                if model.source == s { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+            Text(s.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+            if !s.detail.isEmpty { Text(s.detail).font(.caption).foregroundStyle(.secondary).lineLimit(6) }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct WordsPanel: View {
+    @ObservedObject var model: PlayerModel
+    @State private var every = false            // all languages
+
+    private var inside: [Track] { model.tracks.filter { $0.kind == .subtitle } }
+    private var outer: [OuterSubtitle] {
+        let mine = [Prefs.language, "he", "en"]
+        return every ? model.outer : model.outer.filter { mine.contains($0.language) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    choice("ללא כתוביות", nil, model.picked == nil && !inside.contains(where: \.on)) { model.pick(nil) }
+                    ForEach(inside) { t in choice(Language.name(t.language), ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), t.on) { model.pick(t) } }
+                    ForEach(outer) { s in choice(Language.name(s.language), [s.addon, s.name].compactMap { $0 }.joined(separator: " · "), model.picked == s) { model.pick(s) } }
+                    if model.outer.count > outer.count { Button("כל השפות (\(model.outer.count))") { every = true } }
+                }
+                Section("סנכרון") {
+                    Stepper(value: $model.delay, in: -60...60, step: 0.25) {
+                        LabeledContent(model.delay == 0 ? "מסונכרן" : model.delay > 0 ? "מאוחר יותר" : "מוקדם יותר", value: String(format: "%.2f שנ׳", abs(model.delay)))
+                    }
+                    if model.delay != 0 { Button("איפוס") { model.delay = 0 } }
+                }
+                StyleSection(style: $model.style)
+            }
+            .navigationTitle("כתוביות")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func choice(_ name: String, _ more: String?, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tick()
+            action()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).foregroundStyle(.primary)
+                    if let more, !more.isEmpty { Text(more).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                }
+                Spacer()
+                if on { Image(systemName: "checkmark").foregroundStyle(.tint) }
+            }
+        }
+    }
+}
+
+struct StyleSection: View {
+    @Binding var style: SubtitleStyle
+    var body: some View {
+        Section("מראה") {
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.2, green: 0.25, blue: 0.4), Color(red: 0.45, green: 0.3, blue: 0.3)], startPoint: .top, endPoint: .bottom)
+                SubtitleText(text: "ככה ייראו הכתוביות.", style: style, screen: CGSize(width: 390, height: 390))
+            }
+            .frame(height: 92)
+            .listRowInsets(EdgeInsets())
+            LabeledContent("גודל") { Slider(value: $style.size, in: 0.6...2, step: 0.1).frame(width: 190) }
+            LabeledContent("רקע") { Slider(value: $style.back, in: 0...0.9, step: 0.1).frame(width: 190) }
+            LabeledContent("גובה") { Slider(value: $style.height, in: 0...0.3, step: 0.02).frame(width: 190) }
+            Picker("צבע", selection: $style.color) {
+                ForEach(SubtitleStyle.colors.indices, id: \.self) { Text(SubtitleStyle.colors[$0].name).tag($0) }
+            }
+        }
+    }
+}
+
+private struct SoundPanel: View {
+    @ObservedObject var model: PlayerModel
+    var body: some View {
+        NavigationStack {
+            List {
+                let sounds = model.tracks.filter { $0.kind == .audio }
+                if sounds.isEmpty { Text("אין מידע על פסי הקול").foregroundStyle(.secondary) }
+                ForEach(sounds) { t in
+                    Button {
+                        Haptics.tick()
+                        model.pick(t)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Language.name(t.language)).foregroundStyle(.primary)
+                                if !t.name.isEmpty { Text(t.name).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            if t.on { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("קול")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}

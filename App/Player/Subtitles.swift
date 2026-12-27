@@ -1,0 +1,154 @@
+import SwiftUI
+
+/// A subtitle file that an add-on offers.
+struct OuterSubtitle: Identifiable, Hashable {
+    var id: String { url.absoluteString }
+    let url: URL
+    let language: String        // "he"
+    let name: String?
+    let addon: String
+}
+
+enum Language {
+    private static let known = ["heb": "he", "iw": "he", "hebrew": "he", "עברית": "he", "eng": "en", "english": "en", "ara": "ar", "arabic": "ar", "rus": "ru", "russian": "ru",
+                                "fre": "fr", "fra": "fr", "spa": "es", "ger": "de", "deu": "de", "ita": "it", "por": "pt", "jpn": "ja", "kor": "ko", "chi": "zh", "zho": "zh"]
+    static func code(_ s: String) -> String {
+        let l = s.lowercased().trimmingCharacters(in: .whitespaces)
+        if let k = known[l] { return k }
+        let short = String(l.prefix { $0.isLetter })
+        return known[short] ?? (short.count >= 2 ? short : l)
+    }
+    static func name(_ code: String) -> String {
+        guard !code.isEmpty, code != "und" else { return "לא ידוע" }
+        return Locale(identifier: "he").localizedString(forLanguageCode: code) ?? code
+    }
+}
+
+struct Cue: Equatable {
+    let from: Double
+    let to: Double
+    let text: String
+}
+
+/// Reads SRT, VTT and ASS. Hebrew files from before Unicode are recognised too.
+enum SubtitleFile {
+    static func load(_ url: URL) async -> [Cue] {
+        guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 25)),
+              ((r as? HTTPURLResponse)?.statusCode ?? 200) == 200, d.count < 8_000_000 else { return [] }
+        return await Task.detached { parse(text(d)) }.value
+    }
+
+    static func text(_ d: Data) -> String {
+        if d.starts(with: [0xFF, 0xFE]) || d.starts(with: [0xFE, 0xFF]), let s = String(data: d, encoding: .utf16) { return s }
+        if let s = String(data: d, encoding: .utf8) { return s.hasPrefix("\u{FEFF}") ? String(s.dropFirst()) : s }
+        let hebrew = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.windowsHebrew.rawValue)))
+        return String(data: d, encoding: hebrew) ?? String(decoding: d, as: UTF8.self)
+    }
+
+    static func parse(_ raw: String) -> [Cue] {
+        let s = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let cues = s.contains("[Events]") ? ass(s) : srt(s)
+        return cues.filter { !$0.text.isEmpty && $0.to > $0.from }.sorted { $0.from < $1.from }
+    }
+
+    /// "01:02:03,450", "02:03.450", "1:02:03.45"
+    private static func time(_ s: Substring) -> Double? {
+        let p = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".").split(separator: ":").map { Double($0) }
+        guard (2...3).contains(p.count), !p.contains(where: { $0 == nil }) else { return nil }
+        return p.compactMap { $0 }.reduce(0) { $0 * 60 + $1 }
+    }
+
+    private static func clean(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\{\\?[^}]*\}|</?[^>]+>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&quot;", with: "\"")
+            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    private static func srt(_ s: String) -> [Cue] {
+        var out: [Cue] = [], now: (Double, Double)?, lines: [String] = []
+        func close() {
+            if let n = now { out.append(Cue(from: n.0, to: n.1, text: clean(lines.joined(separator: "\n")))) }
+            now = nil
+            lines = []
+        }
+        for line in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            if let arrow = line.range(of: "-->") {
+                // The number, or the name, that stood above it was taken for a line of the one before.
+                let apart = lines.count > 1 && lines[lines.count - 2].trimmingCharacters(in: .whitespaces).isEmpty
+                if let last = lines.last, !last.isEmpty, apart || Int(last.trimmingCharacters(in: .whitespaces)) != nil { lines.removeLast() }
+                close()
+                let end = line[arrow.upperBound...].drop { $0 == " " }.prefix { $0 != " " }
+                if let a = time(line[..<arrow.lowerBound]), let b = time(end) { now = (a, b) }
+            } else if now != nil {
+                lines.append(String(line))
+            }
+        }
+        close()
+        return out
+    }
+
+    private static func ass(_ s: String) -> [Cue] {
+        var order = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"], events = false, out: [Cue] = []
+        for line in s.split(separator: "\n") {
+            if line.hasPrefix("[") { events = line.hasPrefix("[Events]"); continue }
+            guard events else { continue }
+            if line.hasPrefix("Format:") {
+                order = line.dropFirst(7).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            } else if line.hasPrefix("Dialogue:"), let a = order.firstIndex(of: "start"), let b = order.firstIndex(of: "end") {
+                let p = line.dropFirst(9).split(separator: ",", maxSplits: max(0, order.count - 1), omittingEmptySubsequences: false)
+                guard p.count == order.count, let from = time(p[a]), let to = time(p[b]), let text = p.last else { continue }
+                // Drawings are not words.
+                if text.range(of: #"\\p[1-9]"#, options: .regularExpression) != nil { continue }
+                out.append(Cue(from: from, to: to, text: clean(text.replacingOccurrences(of: "\\N", with: "\n").replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\h", with: " "))))
+            }
+        }
+        return out
+    }
+
+    /// What is said at this moment. Several can be on together.
+    static func at(_ t: Double, in cues: [Cue]) -> String {
+        var low = 0, high = cues.count
+        while low < high { let m = (low + high) / 2; if cues[m].from <= t { low = m + 1 } else { high = m } }
+        return cues[max(0, low - 6)..<low].filter { $0.to > t }.map(\.text).joined(separator: "\n")
+    }
+}
+
+/// How the subtitles look. The same choices are handed to mpv for the ones inside the video.
+struct SubtitleStyle: Codable, Equatable {
+    var size = 1.0              // 0.6 ... 2
+    var color = 0               // of colors
+    var back = 0.0              // how dark the box behind the words is
+    var height = 0.06           // how far from the bottom, of the screen
+    static let colors: [(name: String, hex: String, color: Color)] = [("לבן", "#FFFFFF", .white), ("צהוב", "#FFE14D", Color(red: 1, green: 0.88, blue: 0.3)),
+                                                                     ("אפור", "#C8C8C8", Color(white: 0.78)), ("תכלת", "#8FE3FF", Color(red: 0.56, green: 0.89, blue: 1))]
+    private static let key = "subtitleStyle"
+    static var saved: SubtitleStyle {
+        get { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(SubtitleStyle.self, from: $0) } ?? .init() }
+        set { if let d = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(d, forKey: key) } }
+    }
+}
+
+struct SubtitleText: View {
+    let text: String
+    let style: SubtitleStyle
+    let screen: CGSize
+
+    var body: some View {
+        if !text.isEmpty {
+            // Every line has its own direction, so that a full stop or "!" stays at its end.
+            Text(text.split(separator: "\n").map { "\u{2068}\($0)\u{2069}" }.joined(separator: "\n"))
+                .font(.system(size: max(15, min(screen.width, screen.height) * 0.056) * style.size, weight: .semibold))
+                .foregroundStyle(SubtitleStyle.colors[min(max(0, style.color), SubtitleStyle.colors.count - 1)].color)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .shadow(color: .black, radius: 1).shadow(color: .black, radius: 1).shadow(color: .black.opacity(0.7), radius: 4, y: 1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))
+                .environment(\.layoutDirection, text.range(of: "\\p{Hebrew}", options: .regularExpression) != nil ? .rightToLeft : .leftToRight)
+                .padding(.horizontal, 24)
+                .allowsHitTesting(false)
+        }
+    }
+}

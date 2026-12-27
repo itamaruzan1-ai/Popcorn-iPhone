@@ -49,6 +49,7 @@ struct WideRow: View {
         var id: String { match.id }
         let match: MediaMatch
         let line: String
+        var progress: Double?
     }
 
     let id: String
@@ -105,6 +106,13 @@ private struct WideCard: View {
                         }
                     }
                     .overlay(alignment: .bottomLeading) { if big { words.padding(14) } }
+                    .overlay(alignment: .bottom) {
+                        if let p = item.progress {
+                            Capsule().fill(.white.opacity(0.35)).frame(height: 4)
+                                .overlay(alignment: .leading) { Capsule().fill(.white).frame(width: (size.width - 20) * p) }
+                                .padding(10)
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .spot(spot)
                 if !big {
@@ -118,8 +126,9 @@ private struct WideCard: View {
         }
         .buttonStyle(TileStyle())
         .contextMenu {
-            Button(action: play) { Label("פתיחה ב-Nuvio", systemImage: "play.fill") }
-            Button { Handoff.shared.toTV(m) } label: { Label("בטלוויזיה", systemImage: "tv") }
+            Button(action: play) { Label("הפעלה", systemImage: "play.fill") }
+            Button { Handoff.shared.toTV(m) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
+            Button { Handoff.shared.toPhone(m) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
             Button { withAnimation { taste.set(saved ? nil : .want, for: m) } } label: {
                 Label(saved ? "הסרה מהרשימה" : "שמירה לרשימה", systemImage: "bookmark")
             }

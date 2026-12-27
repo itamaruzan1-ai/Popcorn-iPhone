@@ -1,0 +1,363 @@
+import AVFoundation
+import AVKit
+import UIKit
+import Libmpv
+
+struct Track: Identifiable, Equatable, Sendable {
+    enum Kind: Sendable { case audio, subtitle }
+    let id: String
+    let kind: Kind
+    let language: String
+    let name: String
+    var on: Bool
+}
+
+enum EngineEvent: Sendable {
+    case ready(length: Double)
+    case time(Double)
+    case buffered(Double)
+    case waiting(Bool)
+    case paused(Bool)
+    case tracks([Track])
+    case ended
+    case failed(String)
+}
+
+/// What the player asks of an engine. There are two: Apple's for the files it knows, and mpv for all the rest.
+@MainActor
+protocol PlayerEngine: AnyObject {
+    var view: UIView { get }
+    var tell: ((EngineEvent) -> Void)? { get set }
+    var floats: Bool { get }                    // has a floating window
+    func load(_ url: URL, headers: [String: String], at: Double)
+    func play()
+    func pause()
+    func seek(_ t: Double)
+    func speed(_ v: Double)
+    func pick(_ t: Track?, kind: Track.Kind)
+    func fill(_ on: Bool)
+    func subtitles(_ s: SubtitleStyle, delay: Double)
+    func float()
+    func stop()
+}
+
+// MARK: - Apple
+
+@MainActor
+final class AppleEngine: NSObject, PlayerEngine {
+    private final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var player: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+    private let surface = Surface()
+    private let player = AVPlayer()
+    private var watch: [NSKeyValueObservation] = []
+    private var clock: Any?
+    private var end: NSObjectProtocol?
+    private var pip: AVPictureInPictureController?
+    private var rate: Float = 1
+    private var start = 0.0
+    private var groups: [Track.Kind: AVMediaSelectionGroup] = [:]
+    var view: UIView { surface }
+    var tell: ((EngineEvent) -> Void)?
+    var floats: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+
+    override init() {
+        super.init()
+        surface.backgroundColor = .black
+        surface.player.player = player
+        surface.player.videoGravity = .resizeAspect
+        player.allowsExternalPlayback = true
+        pip = AVPictureInPictureController(playerLayer: surface.player)
+        pip?.canStartPictureInPictureAutomaticallyFromInline = true
+    }
+
+    func load(_ url: URL, headers: [String: String], at: Double) {
+        clear()
+        start = at
+        let asset = AVURLAsset(url: url, options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        watch = [
+            item.observe(\.status) { [weak self] i, _ in
+                let status = i.status, text = i.error?.localizedDescription ?? "", length = i.duration.seconds
+                Task { @MainActor in self?.changed(status, text, length) }
+            },
+            player.observe(\.timeControlStatus) { [weak self] p, _ in
+                let s = p.timeControlStatus
+                Task { @MainActor in
+                    self?.tell?(.waiting(s == .waitingToPlayAtSpecifiedRate))
+                    if s != .waitingToPlayAtSpecifiedRate { self?.tell?(.paused(s == .paused)) }
+                }
+            },
+            item.observe(\.loadedTimeRanges) { [weak self] i, _ in
+                let end = i.loadedTimeRanges.last.map { $0.timeRangeValue.end.seconds } ?? 0
+                Task { @MainActor in self?.tell?(.buffered(end)) }
+            },
+        ]
+        end = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.tell?(.ended) }
+        }
+        clock = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in
+            let now = t.seconds
+            Task { @MainActor in self?.tell?(.time(now)) }
+        }
+        player.replaceCurrentItem(with: item)
+        play()
+    }
+
+    private func changed(_ s: AVPlayerItem.Status, _ text: String, _ length: Double) {
+        if s == .failed { tell?(.failed(text)) }
+        guard s == .readyToPlay, let item = player.currentItem else { return }
+        if start > 0 { seek(start); start = 0 }
+        tell?(.ready(length: length.isFinite ? length : 0))
+        Task {
+            var out: [Track] = []
+            for (kind, sort) in [(Track.Kind.audio, AVMediaCharacteristic.audible), (.subtitle, .legible)] {
+                guard let g = try? await item.asset.loadMediaSelectionGroup(for: sort) else { continue }
+                groups[kind] = g
+                let now = item.currentMediaSelection.selectedMediaOption(in: g)
+                out += g.options.enumerated().map { i, o in
+                    Track(id: "\(i)", kind: kind, language: Language.code(o.locale?.language.languageCode?.identifier ?? ""), name: o.displayName, on: o == now)
+                }
+            }
+            tell?(.tracks(out))
+        }
+    }
+
+    func play() { player.playImmediately(atRate: rate) }
+    func pause() { player.pause() }
+    func seek(_ t: Double) {
+        let near = CMTime(value: 1, timescale: 5)
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: near, toleranceAfter: near)
+    }
+    func speed(_ v: Double) {
+        rate = Float(v)
+        if player.timeControlStatus != .paused { player.rate = rate }
+    }
+    func pick(_ t: Track?, kind: Track.Kind) {
+        guard let g = groups[kind] else { return }
+        let o = t.flatMap { Int($0.id) }.flatMap { g.options.indices.contains($0) ? g.options[$0] : nil }
+        if o != nil || kind == .subtitle { player.currentItem?.select(o, in: g) }
+    }
+    func fill(_ on: Bool) { surface.player.videoGravity = on ? .resizeAspectFill : .resizeAspect }
+    func subtitles(_ s: SubtitleStyle, delay: Double) {}
+    func float() { if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() } else { pip?.startPictureInPicture() } }
+    private func clear() {
+        watch.forEach { $0.invalidate() }
+        watch = []
+        if let clock { player.removeTimeObserver(clock) }
+        clock = nil
+        if let end { NotificationCenter.default.removeObserver(end) }
+        end = nil
+        groups = [:]
+    }
+    func stop() {
+        clear()
+        tell = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+}
+
+// MARK: - mpv
+
+/// MoltenVK sometimes asks for a drawable of 1×1, which would stay so; and the extended range may only be switched on the main thread.
+private final class VideoLayer: CAMetalLayer {
+    override var drawableSize: CGSize {
+        get { super.drawableSize }
+        set { if newValue.width > 1 && newValue.height > 1 { super.drawableSize = newValue } }
+    }
+    override var wantsExtendedDynamicRangeContent: Bool {
+        get { super.wantsExtendedDynamicRangeContent }
+        set {
+            if Thread.isMainThread { super.wantsExtendedDynamicRangeContent = newValue } else {
+                DispatchQueue.main.sync { super.wantsExtendedDynamicRangeContent = newValue }
+            }
+        }
+    }
+}
+
+/// The part of mpv that works away from the main thread. Everything about the handle happens on one queue.
+private final class MPVCore: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "popcorn.mpv", qos: .userInitiated)
+    private var mpv: OpaquePointer?
+    private let layer: VideoLayer
+    private let tell: @Sendable (EngineEvent) -> Void
+    private var sent = -1.0
+    private var loaded = false
+
+    init(_ layer: VideoLayer, tell: @escaping @Sendable (EngineEvent) -> Void) {
+        self.layer = layer
+        self.tell = tell
+        queue.async { self.begin() }
+    }
+
+    private func begin() {
+        guard let m = mpv_create() else { return tell(.failed("mpv")) }
+        var wid = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
+        mpv_set_option(m, "wid", MPV_FORMAT_INT64, &wid)
+        for (k, v) in [("vo", "gpu-next"), ("gpu-api", "vulkan"), ("gpu-context", "moltenvk"), ("hwdec", "videotoolbox"), ("video-rotate", "no"),
+                       ("target-colorspace-hint", "yes"), ("keep-open", "yes"), ("idle", "yes"), ("cache", "yes"), ("demuxer-max-bytes", "120MiB"),
+                       ("demuxer-max-back-bytes", "40MiB"), ("network-timeout", "25"), ("audio-fallback-to-null", "yes"), ("sid", "no"),
+                       ("sub-auto", "no"), ("sub-ass-override", "force"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
+            mpv_set_option_string(m, k, v)
+        }
+        guard mpv_initialize(m) >= 0 else {
+            mpv_terminate_destroy(m)
+            return tell(.failed("mpv"))
+        }
+        mpv = m
+        for (n, f) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("demuxer-cache-time", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
+                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE)] {
+            mpv_observe_property(m, 0, n, f)
+        }
+        mpv_set_wakeup_callback(m, { ctx in
+            guard let ctx else { return }
+            Unmanaged<MPVCore>.fromOpaque(ctx).takeUnretainedValue().wake()
+        }, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    private func wake() { queue.async { self.read() } }
+
+    func command(_ args: [String]) {
+        queue.async {
+            guard let m = self.mpv else { return }
+            var c: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+            c.append(nil)
+            mpv_command(m, &c)
+            for p in c { free(UnsafeMutablePointer(mutating: p)) }
+        }
+    }
+    func set(_ name: String, _ value: String) { queue.async { if let m = self.mpv { mpv_set_property_string(m, name, value) } } }
+
+    func load(_ url: String, headers: [String: String], at: Double) {
+        queue.async { self.loaded = false; self.sent = -1 }
+        command(["change-list", "http-header-fields", "clr", ""])
+        for (k, v) in headers {
+            let clean = "\(k): \(v)".replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+            if k.lowercased() == "user-agent" { set("user-agent", v) } else { command(["change-list", "http-header-fields", "append", clean]) }
+        }
+        set("start", at > 1 ? "+\(Int(at))" : "none")
+        set("pause", "no")
+        command(["loadfile", url, "replace"])
+    }
+
+    private func text(_ m: OpaquePointer, _ name: String) -> String? {
+        guard let c = mpv_get_property_string(m, name) else { return nil }
+        defer { mpv_free(c) }
+        return String(cString: c)
+    }
+
+    private func tracks(_ m: OpaquePointer) -> [Track] {
+        (0..<(Int(text(m, "track-list/count") ?? "") ?? 0)).compactMap { i in
+            let p = "track-list/\(i)/"
+            guard let sort = text(m, p + "type"), ["audio", "sub"].contains(sort), let id = text(m, p + "id") else { return nil }
+            let language = Language.code(text(m, p + "lang") ?? "")
+            let more = [text(m, p + "title"), sort == "audio" ? text(m, p + "codec")?.uppercased() : nil, sort == "audio" ? text(m, p + "demux-channel-count").map { "\($0) ערוצים" } : nil]
+            return Track(id: id, kind: sort == "audio" ? .audio : .subtitle, language: language, name: more.compactMap { $0 }.joined(separator: " · "), on: text(m, p + "selected") == "yes")
+        }
+    }
+
+    private func read() {
+        while let m = mpv, let e = mpv_wait_event(m, 0)?.pointee, e.event_id != MPV_EVENT_NONE {
+            switch e.event_id {
+            case MPV_EVENT_FILE_LOADED:
+                loaded = true
+                tell(.ready(length: Double(text(m, "duration") ?? "") ?? 0))
+                tell(.tracks(tracks(m)))
+            case MPV_EVENT_END_FILE:
+                guard let end = e.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee else { break }
+                if end.reason == MPV_END_FILE_REASON_ERROR { tell(.failed(String(cString: mpv_error_string(end.error)))) }
+            case MPV_EVENT_PROPERTY_CHANGE:
+                guard let p = e.data?.assumingMemoryBound(to: mpv_event_property.self).pointee else { break }
+                changed(m, String(cString: p.name), p)
+            case MPV_EVENT_SHUTDOWN:
+                mpv = nil
+                mpv_set_wakeup_callback(m, nil, nil)
+                mpv_terminate_destroy(m)
+            default: break
+            }
+        }
+    }
+
+    private func changed(_ m: OpaquePointer, _ name: String, _ p: mpv_event_property) {
+        let number = p.format == MPV_FORMAT_DOUBLE ? p.data?.assumingMemoryBound(to: Double.self).pointee : nil
+        let flag = p.format == MPV_FORMAT_FLAG ? (p.data?.assumingMemoryBound(to: Int32.self).pointee ?? 0) != 0 : nil
+        switch name {
+        case "time-pos":
+            // It comes with every frame; ten times a second is enough for the words and the bar.
+            if let t = number, abs(t - sent) >= 0.1 { sent = t; tell(.time(t)) }
+        case "duration": if loaded, let d = number { tell(.ready(length: d)) }
+        case "demuxer-cache-time": if let t = number { tell(.buffered(t)) }
+        case "pause": if let flag { tell(.paused(flag)) }
+        case "paused-for-cache", "seeking": if let flag { tell(.waiting(flag)) }
+        case "eof-reached": if flag == true { tell(.ended) }
+        case "track-list": if loaded { tell(.tracks(tracks(m))) }
+        default: break
+        }
+    }
+
+    /// The layer has to live until mpv let go of it, so this object, which holds it, stays until then.
+    func quit() {
+        queue.async {
+            guard let m = self.mpv else { return }
+            self.mpv = nil
+            mpv_set_wakeup_callback(m, nil, nil)
+            mpv_terminate_destroy(m)
+        }
+    }
+}
+
+@MainActor
+final class MPVEngine: PlayerEngine {
+    private final class Surface: UIView {
+        let video = VideoLayer()
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .black
+            video.contentsScale = UIScreen.main.nativeScale
+            video.framebufferOnly = true
+            video.backgroundColor = UIColor.black.cgColor
+            layer.addSublayer(video)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            video.frame = bounds
+            CATransaction.commit()
+        }
+    }
+    private let surface = Surface(frame: UIScreen.main.bounds)
+    private var core: MPVCore?
+    var view: UIView { surface }
+    var tell: ((EngineEvent) -> Void)?
+    var floats: Bool { false }
+
+    init() {
+        core = MPVCore(surface.video) { [weak self] e in Task { @MainActor in self?.tell?(e) } }
+    }
+
+    func load(_ url: URL, headers: [String: String], at: Double) { core?.load(url.absoluteString, headers: headers, at: at) }
+    func play() { core?.set("pause", "no") }
+    func pause() { core?.set("pause", "yes") }
+    func seek(_ t: Double) { core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }
+    func speed(_ v: Double) { core?.set("speed", "\(v)") }
+    func pick(_ t: Track?, kind: Track.Kind) { core?.set(kind == .audio ? "aid" : "sid", t?.id ?? "no") }
+    func fill(_ on: Bool) { core?.set("panscan", on ? "1.0" : "0.0") }
+    func subtitles(_ s: SubtitleStyle, delay: Double) {
+        core?.set("sub-scale", String(format: "%.2f", s.size))
+        core?.set("sub-color", SubtitleStyle.colors[min(max(0, s.color), SubtitleStyle.colors.count - 1)].hex)
+        core?.set("sub-pos", "\(Int(100 - s.height * 100))")
+        core?.set("sub-delay", String(format: "%.2f", delay))
+    }
+    func float() {}
+    /// Nothing may be drawn while the app is behind; the sound goes on if it should.
+    func picture(_ on: Bool) { core?.set("vid", on ? "auto" : "no") }
+    func stop() {
+        tell = nil
+        core?.quit()
+        core = nil
+    }
+}

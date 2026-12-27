@@ -56,6 +56,10 @@ struct WatchTodayView: View {
                         Button { path.append("list") } label: { Image(systemName: "bookmark") }
                             .accessibilityLabel("הרשימה שלי")
                     }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { PlayerCenter.shared.settings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityLabel("הגדרות")
+                    }
                     ToolbarItem(placement: .primaryAction) {
                         Button { editingTaste = true } label: { Image(systemName: "heart.text.square") }
                             .accessibilityLabel("הטעם שלי")
@@ -82,7 +86,6 @@ struct WatchTodayView: View {
             brand = nil
             intro = Hub.find(now)
         }
-        .playFlow(flow)
         .sheet(isPresented: $editingTaste) { TasteView() }
         .preferredColorScheme(.dark)
     }
@@ -438,8 +441,9 @@ private struct PosterTile: View {
         }
         .buttonStyle(TileStyle())
         .contextMenu {
-            Button(action: play) { Label("פתיחה ב-Nuvio", systemImage: "play.fill") }
-            Button { Handoff.shared.toTV(match) } label: { Label("בטלוויזיה", systemImage: "tv") }
+            Button(action: play) { Label("הפעלה", systemImage: "play.fill") }
+            Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
+            Button { Handoff.shared.toPhone(match) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
             Button { withAnimation { taste.set(saved ? nil : .want, for: match) } } label: {
                 Label(saved ? "הסרה מהרשימה" : "שמירה לרשימה", systemImage: "bookmark")
             }
@@ -692,7 +696,7 @@ private struct BrandTile: View {
 // MARK: - discovery
 
 /// What is popular today in a turning row of posters, categories to wander through, and shelves.
-/// Everything here opens in Nuvio with one tap (or by holding a poster).
+/// Everything here plays with one tap (or by holding a poster).
 private struct DiscoverView: View {
     let kind: WatchKind
     @Binding var filter: WatchFilter
@@ -906,7 +910,7 @@ private struct DiscoverView: View {
         }
         ForEach(rows(mine)) { r in
             if r.shelf == "continue" || r.shelf == "athome" {
-                WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "") }, big: r.shelf == "athome", open: open, play: play)
+                WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: r.shelf == "continue" ? taste.progress($0) : nil) }, big: r.shelf == "athome", open: open, play: play)
             } else {
                 RailRow(id: r.id, title: r.title, items: r.items, logo: r.logo, symbol: r.shelf == "you" ? "hand.thumbsup.fill" : nil, places: r.places,
                         marked: !["soon", "watched"].contains(r.shelf), labels: r.shelf == "soon" ? r.lines : [:], open: open, play: play)
@@ -1071,14 +1075,14 @@ private struct Showcase: View {
             .transition(.asymmetric(insertion: .offset(y: 10).combined(with: .opacity), removal: .opacity))
             HStack(spacing: 10) {
                 PlayKey(match: m, play: { play(m) }) {
-                    Label("פתיחה ב-Nuvio", systemImage: "play.fill")
+                    Label("הפעלה", systemImage: "play.fill")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.black)
-                        .padding(.horizontal, 22)
+                        .padding(.horizontal, 30)
                         .frame(height: 50)
                         .background(Capsule().fill(.white))
                 }
-                TVKey(match: m, size: 50)
+                MoreKey(match: m, size: 50)
                 Button {
                     Haptics.tick()
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { taste.set(saved ? nil : .want, for: m) }

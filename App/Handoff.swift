@@ -13,7 +13,7 @@ final class Handoff: ObservableObject {
     }
     @Published var problem: Problem?
 
-    /// Nuvio on the phone opens the page of a title, also when an episode was chosen.
+    /// The backup. Nuvio on the phone opens the page of a title, also when an episode was chosen.
     func toPhone(_ m: MediaMatch, episode: Episode? = nil) {
         guard let url = URL(string: m.nuvioLink) else { return }
         go(url, m, episode, .init(title: "Nuvio לא נפתח", text: "צריך שהאפליקציה Nuvio תהיה מותקנת באייפון."))
@@ -68,34 +68,12 @@ private struct HandoffAlert: ViewModifier {
     }
 }
 
-/// What the pages call to start a title. A title opens at once; an episode asks where, because on the phone only the page of its series opens.
+/// What the pages call to start a title.
 @MainActor
 final class PlayFlow: ObservableObject {
-    struct Choice { let match: MediaMatch; let episode: Episode }
-
-    @Published var choosing: Choice?
     let showing: MediaMatch? = nil          // nothing covers the page here
 
-    func ask(_ m: MediaMatch, episode: Episode? = nil, always: Bool = false) {
-        if let episode { choosing = Choice(match: m, episode: episode) } else { Handoff.shared.toPhone(m) }
-    }
-}
-
-extension View {
-    func playFlow(_ flow: PlayFlow) -> some View { modifier(EpisodeChoice(flow: flow)) }
-}
-
-private struct EpisodeChoice: ViewModifier {
-    @ObservedObject var flow: PlayFlow
-    func body(content: Content) -> some View {
-        content.confirmationDialog(flow.choosing.map { "\($0.match.title) · \($0.episode.label)" } ?? "",
-                                   isPresented: Binding(get: { flow.choosing != nil }, set: { if !$0 { flow.choosing = nil } }),
-                                   titleVisibility: .visible, presenting: flow.choosing) { c in
-            Button("הפעלת הפרק בטלוויזיה") { Handoff.shared.toTV(c.match, episode: c.episode) }
-            Button("פתיחת הסדרה ב-Nuvio באייפון") { Handoff.shared.toPhone(c.match, episode: c.episode) }
-            Button("ביטול", role: .cancel) {}
-        }
-    }
+    func ask(_ m: MediaMatch, episode: Episode? = nil, always: Bool = false) { PlayerCenter.shared.play(m, episode: episode) }
 }
 
 /// The white main key.
@@ -106,6 +84,23 @@ struct PlayKey<Label: View>: View {
 
     var body: some View {
         Button(action: play) { label() }.buttonStyle(TileStyle())
+    }
+}
+
+/// The backup, and the ways that are asked for less often.
+struct MoreKey: View {
+    let match: MediaMatch
+    let size: CGFloat
+
+    var body: some View {
+        Menu {
+            Button { PlayerCenter.shared.play(match, choose: true) } label: { Label("בחירת מקור", systemImage: "list.bullet.rectangle") }
+            Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
+            Button { Handoff.shared.toPhone(match) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white).frame(width: size, height: size).glassKey(Circle())
+        }
+        .accessibilityLabel("עוד דרכים להפעלה")
     }
 }
 
@@ -124,5 +119,25 @@ struct TVKey: View {
         }
         .buttonStyle(TileStyle())
         .accessibilityLabel("הפעלה בטלוויזיה")
+    }
+}
+
+private struct OpenTitleKey: EnvironmentKey { static let defaultValue: MediaMatch? = nil }
+extension EnvironmentValues {
+    /// The title whose page this is.
+    var openTitle: MediaMatch? {
+        get { self[OpenTitleKey.self] }
+        set { self[OpenTitleKey.self] = newValue }
+    }
+}
+
+/// Holding an episode.
+struct EpisodeMenu: View {
+    let match: MediaMatch
+    let episode: Episode
+
+    var body: some View {
+        Button { PlayerCenter.shared.play(match, episode: episode, choose: true) } label: { Label("בחירת מקור", systemImage: "list.bullet.rectangle") }
+        Button { Handoff.shared.toTV(match, episode: episode) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
     }
 }

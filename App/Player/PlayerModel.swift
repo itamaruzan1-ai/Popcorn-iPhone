@@ -1,0 +1,435 @@
+import AVFoundation
+import MediaPlayer
+import SwiftUI
+
+/// The owner's choices for the player.
+enum Prefs {
+    private static var d: UserDefaults { .standard }
+    static var language: String { d.string(forKey: "subtitleLanguage") ?? "he" }            // "" for none
+    static var auto: Bool { d.object(forKey: "autoSource") as? Bool ?? true }
+    static var most: Int { d.object(forKey: "mostLines") as? Int ?? 2160 }
+    static var mostMobile: Int { d.object(forKey: "mostLinesMobile") as? Int ?? 1080 }
+    static var jump: Double { Double(d.object(forKey: "jump") as? Int ?? 10) }
+    static var next: Bool { d.object(forKey: "autoNext") as? Bool ?? true }
+    static var behind: Bool { d.object(forKey: "playBehind") as? Bool ?? false }
+}
+
+struct PlayRequest: Identifiable, Equatable {
+    let match: MediaMatch
+    var episode: Episode?
+    var choose = false                  // show the sources first
+    var id: String { match.id + (episode?.id ?? "") }
+}
+
+/// Only what changes many times a second, so that the rest of the page isn't drawn again with it.
+@MainActor
+final class PlayerClock: ObservableObject {
+    @Published var time = 0.0
+    @Published var buffered = 0.0
+    @Published var words = ""
+}
+
+/// One sitting: finds the sources, starts the best one, goes to another when it fails, and remembers where it stopped.
+@MainActor
+final class PlayerModel: ObservableObject {
+    enum Stage: Equatable { case looking, choosing, starting, on, trouble(String) }
+
+    @Published private(set) var match: MediaMatch
+    @Published private(set) var episode: Episode?
+    @Published private(set) var stage: Stage = .looking
+    @Published private(set) var sources: [Source] = []
+    @Published private(set) var pending = 0                     // add-ons that haven't answered yet
+    @Published private(set) var remark: String?                 // a passing word: "עובר למקור הבא"
+    @Published private(set) var source: Source?
+    @Published private(set) var engine: (any PlayerEngine)?
+    @Published private(set) var length = 0.0
+    @Published private(set) var paused = false
+    @Published private(set) var waiting = true
+    @Published private(set) var tracks: [Track] = []
+    @Published private(set) var outer: [OuterSubtitle] = []
+    @Published private(set) var picked: OuterSubtitle?
+    @Published private(set) var next: Episode?
+    @Published var closing = false
+    @Published var filled = false { didSet { engine?.fill(filled) } }
+    @Published var rate = 1.0 { didSet { engine?.speed(rate); tellPhone() } }
+    @Published var delay = 0.0 { didSet { engine?.subtitles(style, delay: delay) } }
+    @Published var style = SubtitleStyle.saved { didSet { SubtitleStyle.saved = style; engine?.subtitles(style, delay: delay) } }
+    let clock = PlayerClock()
+
+    private var ids: [String] = []
+    private var cues: [Cue] = []
+    private var failed = Set<String>()
+    private var apart = Set<String>()           // sources that Apple's player refused
+    private var group: String?                  // the release that played last
+    private var work: Task<Void, Never>?
+    private var guardian: Task<Void, Never>?
+    private var words: Task<Void, Never>?
+    private var chosenWords = false             // by hand: nothing is chosen instead
+    private var goal: Double?                   // where a seek is on its way to
+    private var goalSet = Date()
+    private var last = Date()
+    private var unsaved = 0.0
+    private var listeners: [NSObjectProtocol] = []
+
+    init(_ r: PlayRequest) {
+        match = r.match
+        episode = r.episode
+        open(choose: r.choose || !Prefs.auto)
+        phone()
+    }
+
+    var type: String { match.type }
+    var title: String { match.title }
+    var subtitle: String? { episode.map { e in [e.label, e.name].compactMap { $0 }.joined(separator: " · ") } }
+    var isTV: Bool { type == "series" }
+
+    // MARK: finding
+
+    private func open(choose: Bool) {
+        work?.cancel()
+        stage = .looking
+        sources = []
+        failed = []
+        outer = []
+        picked = nil
+        cues = []
+        next = nil
+        chosenWords = false
+        clock.words = ""
+        work = Task {
+            guard AddonStore.shared.addons.contains(where: \.on) else {
+                stage = .trouble("עוד אין תוספים. מוסיפים אותם בהגדרות של פופקורן.")
+                return
+            }
+            if isTV && episode == nil { episode = await start() }
+            guard let imdb = await number() else {
+                if !Task.isCancelled { stage = .trouble("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.") }
+                return
+            }
+            let tail = episode.map { ":\($0.season):\($0.number)" } ?? ""
+            ids = [imdb.hasPrefix("tt") ? imdb + tail : nil, match.tmdb.map { "tmdb:\($0)" + tail }].compactMap { $0 }
+            if let e = episode { Task { next = await after(e) } }
+            let asked = AddonStore.shared.addons.filter { $0.on && $0.pick("stream", type: type, from: ids) != nil }.map(\.id), first = asked.first
+            pending = asked.count
+            var torrents = 0, silent: [String] = [], answers: [String: [Source]] = [:]
+            let order = AddonStore.shared.addons.map(\.id)
+            await AddonStore.shared.sources(type: type, ids: ids) { [weak self] a in
+                guard let self, !Task.isCancelled else { return }
+                pending -= 1
+                torrents += a.torrents
+                if a.failed { silent.append(a.addon.name) }
+                answers[a.addon.id] = a.sources
+                sources = order.flatMap { answers[$0] ?? [] }
+                if choose { if !sources.isEmpty && stage == .looking { stage = .choosing } }
+                // The first add-on of the list is the owner's favourite: once it answered there is nothing to wait for.
+                else if stage == .looking, let first,
+                        answers[first]?.isEmpty == false, let s = best() { play(s) }
+            }
+            guard !Task.isCancelled, stage == .looking else { return }
+            pending = 0
+            if let s = best() { play(s) } else {
+                stage = .trouble(!silent.isEmpty ? "אין תשובה מ-\(silent.joined(separator: ", "))"
+                                 : torrents > 0 ? "יש רק מקורות טורנט, והם לא נתמכים" : "לא נמצאו מקורות")
+            }
+        }
+    }
+
+    func again() { open(choose: false) }
+
+    /// The episode to go on with: the one that was stopped, or the one opened last, or the first.
+    private func start() async -> Episode? {
+        guard let id = match.tmdb else { return nil }
+        let at = Episodes.last(show: id) ?? Episode(season: 1, number: 1)
+        return await Episodes.load(show: id, season: at.season)?.first { $0.number == at.number } ?? at
+    }
+
+    private func number() async -> String? {
+        if let i = match.imdb { return i }
+        guard let id = match.tmdb else { return nil }
+        for _ in 0..<2 {
+            if let d = await TMDB.get("/\(isTV ? "tv" : "movie")/\(id)/external_ids") { return d["imdb_id"] as? String ?? "tmdb" }
+        }
+        return nil
+    }
+
+    private func after(_ e: Episode) async -> Episode? {
+        guard let id = match.tmdb else { return nil }
+        if let n = await Episodes.load(show: id, season: e.season)?.first(where: { $0.number == e.number + 1 }) { return n.aired ? n : nil }
+        guard let n = await Episodes.load(show: id, season: e.season + 1)?.first else { return nil }
+        return n.aired ? n : nil
+    }
+
+    /// The add-ons already put their lists in order. From them: the same release as the last episode, else the first that isn't too large for this network.
+    private func best() -> Source? {
+        let left = sources.filter { !failed.contains($0.id) }
+        if let group, let s = left.first(where: { $0.group == group }) { return s }
+        let most = NetState.shared.mobile ? min(Prefs.most, Prefs.mostMobile) : Prefs.most
+        return left.first { $0.facts.lines <= most } ?? left.first
+    }
+
+    // MARK: playing
+
+    func play(_ s: Source, from: Double? = nil) {
+        let at = from ?? (stage == .on || stage == .starting ? clock.time : Watched.shared.spot(match, episode))
+        let apple = s.isApple && !apart.contains(s.id)
+        source = s
+        stage = .starting
+        waiting = true
+        tracks = []
+        goal = nil
+        clock.time = at
+        clock.buffered = 0
+        if engine == nil || (engine is AppleEngine) != apple {
+            engine?.stop()
+            if apple { engine = AppleEngine() } else { engine = MPVEngine() }
+        }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        UIApplication.shared.isIdleTimerDisabled = true
+        engine?.tell = { [weak self] e in self?.heard(e) }
+        engine?.load(s.url, headers: s.headers, at: at)
+        engine?.speed(rate)
+        engine?.fill(filled)
+        engine?.subtitles(style, delay: delay)
+        watchOver(30)
+        words?.cancel()
+        words = Task {
+            let list = await AddonStore.shared.subtitles(type: type, ids: ids, for: s)
+            guard !Task.isCancelled else { return }
+            outer = list
+            choose()
+        }
+        RecentTitles.shared.add(match)
+        if let e = episode, let id = match.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
+    }
+
+    /// A source that gives nothing for so long is left for the next one.
+    private func watchOver(_ seconds: Double) {
+        guardian?.cancel()
+        guardian = Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled { fail() }
+        }
+    }
+
+    private func fail() {
+        guard let s = source else { return }
+        guardian?.cancel()
+        let at = clock.time
+        if s.isApple && !apart.contains(s.id) {         // mpv may know what Apple's doesn't
+            apart.insert(s.id)
+            return play(s, from: at)
+        }
+        failed.insert(s.id)
+        if failed.count < 6, let n = best() {
+            say("המקור לא מגיב, עובר לבא")
+            play(n, from: at)
+        } else {
+            engine?.stop()
+            engine = nil
+            stage = .trouble("אף מקור לא עבד. אפשר לבחור אחר מהרשימה.")
+        }
+    }
+
+    func say(_ s: String) {
+        withAnimation { remark = s }
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if remark == s { withAnimation { remark = nil } }
+        }
+    }
+
+    private func heard(_ e: EngineEvent) {
+        switch e {
+        case .ready(let l):
+            if l > 0 { length = l }
+            if stage == .starting { stage = .on }
+            guardian?.cancel()
+            tellPhone()
+        case .time(let t): moved(t)
+        case .buffered(let t): clock.buffered = t
+        case .waiting(let on):
+            guard waiting != on else { return }
+            waiting = on
+            if stage == .on { if on { watchOver(40) } else { guardian?.cancel() } }
+        case .paused(let on):
+            paused = on
+            last = Date()
+            if on { guardian?.cancel(); Watched.shared.save() }
+            tellPhone()
+        case .tracks(let l):
+            let new = tracks.isEmpty && !l.isEmpty
+            tracks = l
+            if new { choose() }
+        case .ended: finished()
+        case .failed: fail()
+        }
+    }
+
+    private func moved(_ t: Double) {
+        if let g = goal { if abs(t - g) > 3 && Date().timeIntervalSince(goalSet) < 4 { return }; goal = nil }        // still telling about the old place
+        if stage == .starting { stage = .on; guardian?.cancel() }
+        clock.time = t
+        if picked != nil {
+            let now = SubtitleFile.at(t - delay, in: cues)
+            if now != clock.words { clock.words = now }
+        }
+        let passed = Date().timeIntervalSince(last)
+        guard passed >= 5 else { return }
+        last = Date()
+        Watched.shared.put(match, episode, at: t, length: length, minutes: passed < 20 ? passed / 60 : 0)
+        unsaved += passed
+        if unsaved > 30 { unsaved = 0; Watched.shared.save() }
+    }
+
+    private func finished() {
+        guard length > 0 else { return }
+        if clock.time < length * 0.8 { return fail() }          // the source was cut off in the middle
+        Watched.shared.put(match, episode, at: length, length: length, minutes: 0)
+        Watched.shared.save()
+        if let n = next {
+            if let id = match.tmdb { Episodes.remember(show: id, season: n.season, number: n.number) }
+            if Prefs.next { return go(n) }
+        }
+        closing = true
+    }
+
+    /// Another episode, from the same release where there is one.
+    func go(_ e: Episode) {
+        keep()
+        group = source?.group
+        engine?.pause()
+        guardian?.cancel()
+        words?.cancel()
+        episode = e
+        length = 0
+        clock.time = 0
+        open(choose: false)
+    }
+
+    // MARK: control
+
+    func toggle() { paused ? engine?.play() : engine?.pause() }
+    func seek(_ t: Double) {
+        let to = max(0, length > 0 ? min(t, length - 1) : t)
+        goal = to
+        goalSet = Date()
+        clock.time = to
+        clock.words = ""
+        engine?.seek(to)
+        tellPhone()
+    }
+    func jump(_ s: Double) { seek((goal ?? clock.time) + s) }
+    func pick(_ t: Track) { engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
+    func pick(_ s: OuterSubtitle?) {
+        chosenWords = true
+        engine?.pick(nil, kind: .subtitle)
+        mark(nil, .subtitle)
+        own(s)
+    }
+    private func mark(_ id: String?, _ kind: Track.Kind) { for i in tracks.indices where tracks[i].kind == kind { tracks[i].on = tracks[i].id == id } }
+
+    private func own(_ s: OuterSubtitle?) {
+        picked = s
+        cues = []
+        clock.words = ""
+        guard let s else { return }
+        Task {
+            let c = await SubtitleFile.load(s.url)
+            guard picked == s else { return }
+            if c.isEmpty { say("הכתוביות האלה לא נטענו") }
+            cues = c
+        }
+    }
+
+    /// Inside the video they are always in time, so those come first; then the add-ons'.
+    private func choose() {
+        let want = Prefs.language
+        guard !chosenWords, !want.isEmpty else { return }
+        if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == want }) {
+            if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
+            own(nil)
+        } else if picked == nil, let s = outer.first(where: { $0.language == want }) {
+            engine?.pick(nil, kind: .subtitle)
+            mark(nil, .subtitle)
+            own(s)
+        }
+    }
+
+    // MARK: the phone
+
+    /// The lock screen, the earphones, calls, and leaving the app.
+    private func phone() {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.addTarget { [weak self] _ in Task { @MainActor in self?.engine?.play() }; return .success }
+        c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.engine?.pause() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
+        for (command, sign) in [(c.skipForwardCommand, 1.0), (c.skipBackwardCommand, -1.0)] {
+            command.preferredIntervals = [NSNumber(value: Prefs.jump)]
+            command.addTarget { [weak self] _ in Task { @MainActor in self?.jump(sign * Prefs.jump) }; return .success }
+        }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let t = (e as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
+            Task { @MainActor in self?.seek(t) }
+            return .success
+        }
+        let n = NotificationCenter.default
+        listeners = [
+            n.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.behind(true) } },
+            n.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.behind(false) } },
+            n.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+                if began { Task { @MainActor in self?.engine?.pause() } }
+            },
+            n.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let gone = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+                if gone { Task { @MainActor in self?.engine?.pause() } }       // the earphones were pulled out
+            },
+        ]
+    }
+
+    private func behind(_ on: Bool) {
+        keep()
+        guard let m = engine as? MPVEngine else { return }
+        if on && !Prefs.behind { m.pause() }
+        m.picture(!on)
+    }
+
+    private var art: MPMediaItemArtwork?
+    /// The phone asks for the picture away from the main thread.
+    nonisolated private static func artwork(_ p: UIImage) -> MPMediaItemArtwork { MPMediaItemArtwork(boundsSize: p.size) { _ in p } }
+    private func tellPhone() {
+        var i: [String: Any] = [MPMediaItemPropertyTitle: title, MPNowPlayingInfoPropertyElapsedPlaybackTime: clock.time, MPMediaItemPropertyPlaybackDuration: length,
+                                MPNowPlayingInfoPropertyPlaybackRate: paused ? 0 : rate]
+        if let s = subtitle { i[MPMediaItemPropertyArtist] = s }
+        if let art { i[MPMediaItemPropertyArtwork] = art } else if let u = match.poster {
+            Task {
+                guard art == nil, let p = await Pictures.shared.load(u) else { return }
+                art = Self.artwork(p)
+                tellPhone()
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = i
+    }
+
+    private func keep() {
+        if stage == .on, clock.time > 5 { Watched.shared.put(match, episode, at: clock.time, length: length, minutes: 0) }
+        Watched.shared.save()
+    }
+
+    func close() {
+        keep()
+        work?.cancel()
+        guardian?.cancel()
+        words?.cancel()
+        engine?.stop()
+        engine = nil
+        listeners.forEach(NotificationCenter.default.removeObserver)
+        listeners = []
+        let c = MPRemoteCommandCenter.shared()
+        for x in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.skipForwardCommand, c.skipBackwardCommand, c.changePlaybackPositionCommand] { x.removeTarget(nil) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}

@@ -1,0 +1,65 @@
+import Foundation
+
+/// What was watched in the player here, and where it stopped. The pages learn from it as the remote's do from the TV.
+@MainActor
+final class Watched {
+    static let shared = Watched()
+
+    struct Spot: Codable {
+        var at: Double
+        var length: Double
+        var date: Date
+        var share: Double { length > 0 ? min(1, at / length) : 0 }
+    }
+
+    struct Entry: Codable {
+        let match: MediaMatch
+        var minutes: Double
+        var last: Date
+        var spots: [String: Spot]           // "m", or "2:5"
+
+        static let enough = 0.9
+        var seen: [String: Double] { spots.mapValues(\.share) }
+        var finished: Int { spots.values.filter { $0.share >= Self.enough }.count }
+        var weight: Double {
+            let n = finished
+            if match.type == "series" { return n >= 4 ? 1 : n >= 2 ? 0.85 : n == 1 ? 0.6 : 0 }
+            return n > 0 ? 0.9 : 0
+        }
+    }
+
+    private(set) var entries: [String: Entry] = [:]
+    private(set) var changes = 0
+    private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("watched.json")
+
+    init() {
+        if let d = try? Data(contentsOf: file), let e = try? JSONDecoder().decode([String: Entry].self, from: d) { entries = e }
+    }
+
+    static func part(_ e: Episode?) -> String { e?.id ?? "m" }
+
+    /// Where to go on from. Not from the first moments, and not from the closing titles.
+    func spot(_ m: MediaMatch, _ e: Episode?) -> Double {
+        guard let s = entries[m.id]?.spots[Self.part(e)], s.at > 20, s.share < Entry.enough else { return 0 }
+        return max(0, s.at - 4)
+    }
+
+    func put(_ m: MediaMatch, _ e: Episode?, at: Double, length: Double, minutes: Double) {
+        guard length > 60, at >= 0 else { return }
+        var n = entries[m.id] ?? Entry(match: m, minutes: 0, last: Date(), spots: [:])
+        let before = n.weight
+        n.spots[Self.part(e)] = Spot(at: at, length: length, date: Date())
+        n.minutes += minutes
+        n.last = Date()
+        entries[m.id] = n
+        if n.weight != before { changes += 1 }
+    }
+
+    func save() {
+        if entries.count > 400 {
+            for (k, _) in entries.sorted(by: { $0.value.last < $1.value.last }).prefix(entries.count - 400) { entries[k] = nil }
+        }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let d = try? JSONEncoder().encode(entries) { try? d.write(to: file, options: .atomic) }
+    }
+}

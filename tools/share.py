@@ -12,19 +12,21 @@ def cut(t,a,b):
     i=t.index(a); return t[i:t.index(b,i)]
 for f in 'Model/Hubs Model/IsraelHeat Model/TopCharts Model/Novelty Model/Favorites Model/Episodes Net/HebrewText UI/HubIntro UI/TitleLogo UI/PosterFlight UI/OutlineNumber UI/PullDown UI/EdgeBack UI/BottomSearchField'.split(): put(os.path.basename(f)+'.swift',get(f+'.swift'))
 put('Taste.swift',get('Model/Taste.swift'))
-TV='''            Button { Handoff.shared.toTV(%s) } label: { Label("בטלוויזיה", systemImage: "tv") }
+TV='''            Button { Handoff.shared.toTV(%s) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
+            Button { Handoff.shared.toPhone(%s) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
 '''
-put('WideCards.swift',get('UI/WideCards.swift'),('            Button(action: play) { Label("הפעלה בטלוויזיה", systemImage: "play.fill") }\n','            Button(action: play) { Label("פתיחה ב-Nuvio", systemImage: "play.fill") }\n'+TV%'m'))
+put('WideCards.swift',get('UI/WideCards.swift'),('            Button(action: play) { Label("הפעלה בטלוויזיה", systemImage: "play.fill") }\n','            Button(action: play) { Label("הפעלה", systemImage: "play.fill") }\n'+TV%('m','m')))
 put('WatchTodayView.swift',get('UI/WatchTodayView.swift'),
- ('            Button(action: play) { Label("הפעלה בטלוויזיה", systemImage: "play.fill") }\n','            Button(action: play) { Label("פתיחה ב-Nuvio", systemImage: "play.fill") }\n'+TV%'match'),
+ ('            Button(action: play) { Label("הפעלה בטלוויזיה", systemImage: "play.fill") }\n','            Button(action: play) { Label("הפעלה", systemImage: "play.fill") }\n'+TV%('match','match')),
  ('struct WatchTodayView: View {\n    enum Tab { case discover, search }\n\n    @Environment(\\.dismiss) private var dismiss\n','struct WatchTodayView: View {\n    enum Tab { case discover, search }\n\n'),
- ('.playFlow(flow) { dismiss() }','.playFlow(flow)'),
+ ('        .playFlow(flow) { dismiss() }\n',''),
+ ('                    ToolbarItem(placement: .primaryAction) {\n                        Button { editingTaste = true }','                    ToolbarItem(placement: .cancellationAction) {\n                        Button { PlayerCenter.shared.settings = true } label: { Image(systemName: "gearshape") }\n                            .accessibilityLabel("הגדרות")\n                    }\n                    ToolbarItem(placement: .primaryAction) {\n                        Button { editingTaste = true }'),
  ('        .sheet(isPresented: $editingTaste) { TasteView() }\n        .presentationDragIndicator(.visible)\n','        .sheet(isPresented: $editingTaste) { TasteView() }\n'),
  ('        .interactiveDismissDisabled(trip != nil)        // from a title, a pull goes back to the list\n',''),
- ('/// Everything here can be played on the TV with one tap (or by holding a poster).','/// Everything here opens in Nuvio with one tap (or by holding a poster).'),
- ('                    Label("הפעלה בטלוויזיה", systemImage: "play.fill")\n','                    Label("פתיחה ב-Nuvio", systemImage: "play.fill")\n'),
- ('                        .padding(.horizontal, 26)\n','                        .padding(.horizontal, 22)\n'),
- ('                        .background(Capsule().fill(.white))\n                }\n                Button {\n','                        .background(Capsule().fill(.white))\n                }\n                TVKey(match: m, size: 50)\n                Button {\n'),
+ ('/// Everything here can be played on the TV with one tap (or by holding a poster).','/// Everything here plays with one tap (or by holding a poster).'),
+ ('                    Label("הפעלה בטלוויזיה", systemImage: "play.fill")\n','                    Label("הפעלה", systemImage: "play.fill")\n'),
+ ('                        .padding(.horizontal, 26)\n','                        .padding(.horizontal, 30)\n'),
+ ('                        .background(Capsule().fill(.white))\n                }\n                Button {\n','                        .background(Capsule().fill(.white))\n                }\n                MoreKey(match: m, size: 50)\n                Button {\n'),
  ('Text("🔖").font(.system(size: 60))','Image(systemName: "bookmark").font(.system(size: 50, weight: .light)).foregroundStyle(.secondary)'),
  ('"\\(filter.emoji) \\(filter.title) – המובילים"','"\\(filter.title) – המובילים"'),
  ('                            HStack(spacing: 6) {\n                                Text(f.emoji)\n                                Text(f.title)\n                            }\n','                            Text(f.title)\n'),
@@ -32,9 +34,12 @@ put('WatchTodayView.swift',get('UI/WatchTodayView.swift'),
 )
 m=get('UI/MovieSearchView.swift')
 put('TitlePage.swift','import SwiftUI\n\n'+cut(m,'/// A movie or series before playing it','private struct FavoriteDrop'),
- ('busy ? "מפעיל…" : "הפעלה בטלוויזיה"','busy ? "פותח…" : "פתיחה ב-Nuvio"'),
- ('                .disabled(busy)\n                if !seasons.isEmpty && Store.shared.useADB {','                .disabled(busy)\n                TVKey(match: match, size: 54)\n                if !seasons.isEmpty {'))
-put('EpisodesView.swift',get('UI/EpisodesView.swift'),('האחרון שהשלט ראה','האחרון שפתחת'),('a tap plays that episode on the TV.\n/// Shown only when asked for (the button next to Play): Nuvio itself remembers where you stopped.','a tap asks where to open it.\n/// Shown only when asked for (the button next to the main one).'))
+ ('busy ? "מפעיל…" : "הפעלה בטלוויזיה"','busy ? "פותח…" : "הפעלה"'),
+ ('                .disabled(busy)\n                if !seasons.isEmpty && Store.shared.useADB {','                .disabled(busy)\n                MoreKey(match: match, size: 54)\n                if !seasons.isEmpty {'),
+ ('                    .id("episodes")\n','                    .environment(\\.openTitle, match)\n                    .id("episodes")\n'))
+put('EpisodesView.swift',get('UI/EpisodesView.swift'),('האחרון שהשלט ראה','האחרון שפתחת'),('a tap plays that episode on the TV.\n/// Shown only when asked for (the button next to Play): Nuvio itself remembers where you stopped.','a tap plays it.\n/// Shown only when asked for (the button next to the main one).'))
+e=open(O+'Pages/EpisodesView.swift').read()
+put('EpisodesView.swift',e,('        .disabled(busy || !e.aired)\n','        .disabled(busy || !e.aired)\n        .contextMenu {\n            if e.aired, let title { EpisodeMenu(match: title, episode: e) }\n        }\n'),('    let play: (Episode) -> Void\n\n','    let play: (Episode) -> Void\n    @Environment(\\.openTitle) private var title\n\n'))
 put('Trailer.swift',get('UI/Trailer.swift'),('    @State private var volumeWasOn = false\n',''),('com.gabriel.tvremote','com.gabriel.popcorn'),
  (cut(get('UI/Trailer.swift'),'        .onAppear {\n            // Meanwhile','    }\n}\n\nprivate struct YouTubePlayer'),''))
 l=get('Model/MediaLauncher.swift')
