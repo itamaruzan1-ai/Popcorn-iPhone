@@ -195,7 +195,8 @@ final class FramePress: @unchecked Sendable {
         var b: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b)
         // Frames made by the processor keep the film's own scale of light; the phone is told which, and does the rest.
-        if let b, let name = shape.pq ? CGColorSpace.itur_2100_PQ : shape.hlg ? CGColorSpace.itur_2100_HLG : CGColorSpace.itur_709, let space = CGColorSpace(name: name) {
+        let name = shape.pq ? CGColorSpace.itur_2100_PQ : shape.hlg ? CGColorSpace.itur_2100_HLG : CGColorSpace.itur_709
+        if let b, let space = CGColorSpace(name: name) {
             CVBufferSetAttachment(b, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
             if shape.pq || shape.hlg {
                 CVBufferSetAttachment(b, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
