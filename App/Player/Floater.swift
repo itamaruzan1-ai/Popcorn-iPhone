@@ -175,6 +175,50 @@ final class FramePress: @unchecked Sendable {
     private var waiting = true
     private var words = "", size = 1.3, drawn: (key: String, image: CGImage)?
 
+    // MARK: black that is part of the film
+
+    /// Many films are stored with black above and below. In the small window there is no room to waste, so it is cut away: only what was
+    /// black in many bright pictures. When a taller scene comes (IMAX in the middle of a film) the window grows back at once.
+    private struct Rim: Equatable { var top = 0, bottom = 0, left = 0, right = 0 }
+    private var cut = Rim(), least: Rim?, looks = 0, count = 0, cutPool: (size: (Int, Int), pool: CVPixelBufferPool)?
+    func forget() { queue.async { self.cut = Rim(); self.least = nil; self.looks = 0 } }
+
+    private func look(_ b: CVPixelBuffer) {
+        count += 1
+        guard looks < 14 || count % 5 == 0, let base = CVPixelBufferGetBaseAddress(b)?.assumingMemoryBound(to: UInt8.self) else { return }
+        let w = shape.width, h = shape.height, row = CVPixelBufferGetBytesPerRow(b), dark = 26
+        func lit(_ x: Int, _ y: Int) -> Bool { let p = base + y * row + x * 4; return Int(p[0]) + Int(p[1]) + Int(p[2]) > dark * 3 }
+        func rowLit(_ y: Int) -> Bool { var n = 0; for x in stride(from: 2, to: w, by: 6) where lit(x, y) { n += 1 }; return n * 6 > w / 40 }
+        func columnLit(_ x: Int) -> Bool { var n = 0; for y in stride(from: 2, to: h, by: 6) where lit(x, y) { n += 1 }; return n * 6 > h / 40 }
+        var r = Rim()
+        while r.top < h / 2, !rowLit(r.top) { r.top += 1 }
+        guard r.top < h / 4 else { return }             // a dark scene says nothing
+        while r.bottom < h / 4, !rowLit(h - 1 - r.bottom) { r.bottom += 1 }
+        while r.left < w / 4, !columnLit(r.left) { r.left += 1 }
+        while r.right < w / 4, !columnLit(w - 1 - r.right) { r.right += 1 }
+        guard r.bottom < h / 4, r.left < w / 4, r.right < w / 4 else { return }
+        let l = least ?? r
+        least = Rim(top: min(l.top, r.top), bottom: min(l.bottom, r.bottom), left: min(l.left, r.left), right: min(l.right, r.right))
+        looks += 1
+        guard looks >= 14, let m = least else { return }
+        // The same on both sides, or it is part of the scene. A line or two is only a soft edge.
+        let v = min(m.top, m.bottom), s = min(m.left, m.right)
+        cut = Rim(top: v > 1 ? (v + 1) / 2 * 2 : 0, bottom: v > 1 ? (v + 1) / 2 * 2 : 0, left: s > 1 ? (s + 1) / 2 * 2 : 0, right: s > 1 ? (s + 1) / 2 * 2 : 0)
+    }
+
+    private func trimmed(_ b: CVPixelBuffer) -> CVPixelBuffer {
+        guard cut != Rim(), let from = CVPixelBufferGetBaseAddress(b) else { return b }
+        let w = shape.width - cut.left - cut.right, h = shape.height - cut.top - cut.bottom
+        if cutPool == nil || cutPool!.size != (w, h) { if let p = made(w, h) { cutPool = ((w, h), p) } else { return b } }
+        guard let n = fresh(cutPool!.pool) else { return b }
+        CVPixelBufferLockBaseAddress(n, [])
+        defer { CVPixelBufferUnlockBaseAddress(n, []) }
+        guard let to = CVPixelBufferGetBaseAddress(n) else { return b }
+        let a = CVPixelBufferGetBytesPerRow(b), z = CVPixelBufferGetBytesPerRow(n)
+        for y in 0..<h { memcpy(to + y * z, from + (y + cut.top) * a + cut.left * 4, w * 4) }
+        return n
+    }
+
     /// From mpv's own queue, before its output is changed.
     func attach(_ m: OpaquePointer, _ s: Shape) -> Bool {
         queue.sync {
@@ -207,7 +251,9 @@ final class FramePress: @unchecked Sendable {
     func black(_ width: Int, _ height: Int) {
         queue.async {
             let mine = self.shape, had = self.pool
-            self.shape = Shape(width: max(2, width), height: max(2, height))
+            // In the shape the window had the last time, without the black.
+            let known = width == mine.width && height == mine.height ? self.cut : Rim()
+            self.shape = Shape(width: max(2, width - known.left - known.right), height: max(2, height - known.top - known.bottom))
             self.pool = nil
             defer { self.shape = mine; self.pool = had }
             guard let b = self.buffer() else { return }
@@ -236,21 +282,33 @@ final class FramePress: @unchecked Sendable {
             }
         }
         free(format)
-        if done >= 0 { write(b) }
+        var out = b
+        if done >= 0 {
+            look(b)
+            out = trimmed(b)
+            if out !== b { CVPixelBufferLockBaseAddress(out, []) }
+            write(out)
+            if out !== b { CVPixelBufferUnlockBaseAddress(out, []) }
+        }
         CVPixelBufferUnlockBaseAddress(b, [])
         mpv_render_context_report_swap(c)
-        guard done >= 0, let s = sample(b) else { return }
+        guard done >= 0, let s = sample(out) else { return }
         output(s)
         if waiting { waiting = false; first() }
     }
 
     private func buffer() -> CVPixelBuffer? {
-        if pool == nil {
-            let a: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: shape.width, kCVPixelBufferHeightKey: shape.height,
-                                      kCVPixelBufferIOSurfacePropertiesKey: [String: Any](), kCVPixelBufferBytesPerRowAlignmentKey: 64]
-            CVPixelBufferPoolCreate(nil, nil, a as CFDictionary, &pool)
-        }
-        guard let pool else { return nil }
+        if pool == nil { pool = made(shape.width, shape.height) }
+        return pool.flatMap(fresh)
+    }
+    private func made(_ w: Int, _ h: Int) -> CVPixelBufferPool? {
+        let a: [CFString: Any] = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: w, kCVPixelBufferHeightKey: h,
+                                  kCVPixelBufferIOSurfacePropertiesKey: [String: Any](), kCVPixelBufferBytesPerRowAlignmentKey: 64]
+        var p: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(nil, nil, a as CFDictionary, &p)
+        return p
+    }
+    private func fresh(_ pool: CVPixelBufferPool) -> CVPixelBuffer? {
         var b: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b)
         // Frames made by the processor keep the film's own scale of light; the phone is told which, and does the rest.
@@ -282,10 +340,11 @@ final class FramePress: @unchecked Sendable {
     // MARK: the words of the add-ons
 
     private func write(_ b: CVPixelBuffer) {
-        guard !words.isEmpty, let i = picture(), let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: shape.width, height: shape.height, bitsPerComponent: 8,
+        let w = CVPixelBufferGetWidth(b), h = CVPixelBufferGetHeight(b)
+        guard !words.isEmpty, let i = picture(), let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: w, height: h, bitsPerComponent: 8,
                                                                  bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpaceCreateDeviceRGB(),
                                                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
-        c.draw(i, in: CGRect(x: (shape.width - i.width) / 2, y: Int(Double(shape.height) * 0.04), width: i.width, height: i.height))
+        c.draw(i, in: CGRect(x: (w - i.width) / 2, y: Int(Double(h) * 0.04), width: i.width, height: i.height))
     }
 
     /// Drawn once for as long as they stay.

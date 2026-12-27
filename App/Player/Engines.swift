@@ -574,7 +574,7 @@ final class MPVEngine: PlayerEngine {
     /// mpv reads and shows this file by itself.
     func add(_ subtitle: URL) { core?.command(["sub-add", subtitle.absoluteString, "select"], later: true) }
 
-    func load(_ url: URL, headers: [String: String], at: Double) { primed = .distantPast; core?.load(url.absoluteString, headers: headers, at: at) }
+    func load(_ url: URL, headers: [String: String], at: Double) { primed = .distantPast; floater.press.forget(); core?.load(url.absoluteString, headers: headers, at: at) }
     func play() { core?.set("pause", "no") }
     func pause() { core?.set("pause", "yes") }
     func seek(_ t: Double) { now.time = t; floater.refresh(); core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }

@@ -82,6 +82,8 @@ final class PlayerModel: ObservableObject {
     private var timeline: (id: String, lines: [Timeline.Reference])?
     private var fitter: Task<Void, Never>?
     private var stalls: [Date] = []
+    private var shifted = Date.distantPast      // the picture went to the floating window, or came back from it
+    private var second: [String: Date] = [:]    // sources that got another chance after they had played well
     private var measured = 0
     private var told = Date.distantPast
     private static var heavy: (rate: Double, kind: AddonKind, at: Date)?         // bytes a second that the network couldn't carry
@@ -404,6 +406,8 @@ final class PlayerModel: ObservableObject {
     /// The film stopped to load. Twice in two minutes means that this source is more than the network can carry.
     private func ranOut(_ speed: Double) {
         guard stage == .on, Date().timeIntervalSince(begun) > 8, Date().timeIntervalSince(goalSet) > 6, let s = source else { return }
+        // It also stops for a moment when the picture moves between the page and the window. And with much ahead it isn't the network.
+        guard Date().timeIntervalSince(shifted) > 15, clock.buffered - clock.time < 10 else { return }
         stalls = (stalls + [Date()]).filter { Date().timeIntervalSince($0) < 120 }
         guard stalls.count >= 2 else { return }
         stalls = []
@@ -479,8 +483,12 @@ final class PlayerModel: ObservableObject {
     private func watchOver(_ seconds: Double) {
         guardian?.cancel()
         guardian = Task {
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            if !Task.isCancelled { fail() }
+            // In small steps: while the app is asleep the time doesn't count.
+            for _ in 0..<Int(seconds) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+            }
+            fail()
         }
     }
 
@@ -491,6 +499,11 @@ final class PlayerModel: ObservableObject {
         if s.isApple && !apart.contains(s.id) {         // mpv may know what Apple's doesn't
             apart.insert(s.id)
             return play(s, from: at)
+        }
+        // It already played well, so this is only a hiccup: the same source once more, from the same place.
+        if at - begunAt > 30 || Date().timeIntervalSince(shifted) < 60, length > 0, second[s.id].map({ Date().timeIntervalSince($0) > 180 }) ?? true {
+            second[s.id] = Date()
+            return play(s, from: at, chosen: ownChoice)
         }
         leave(s, at: at, saying: "המקור לא מגיב, עובר לבא")
     }
@@ -590,7 +603,7 @@ final class PlayerModel: ObservableObject {
             if new { choose(); listen() }
             hearOriginal()
         case .line(let t): heardLine(t)
-        case .floating(let on): floating = on
+        case .floating(let on): floating = on; settle()
         case .note(let s): say(s)
         case .ended: finished()
         case .failed: fail()
@@ -852,13 +865,21 @@ final class PlayerModel: ObservableObject {
 
     /// A swipe up: the film goes on in the floating window.
     private func leaving(_ on: Bool) {
+        settle()
         guard let m = engine as? MPVEngine else { return }
         if on { if Prefs.floats && stage == .on && !paused { m.leaving(true) } } else { m.leaving(false) }
         standing = m.standing
     }
 
+    private func settle() {
+        shifted = Date()
+        stalls = []
+        if stage == .on { guardian?.cancel(); if waiting { watchOver(40) } }
+    }
+
     private func behind(_ on: Bool) {
         keep()
+        settle()
         guard let m = engine as? MPVEngine else { return }
         if on && m.standing {
             // The phone opens the window by itself in a moment. If it didn't (the screen was locked, or it isn't allowed), the film waits.
