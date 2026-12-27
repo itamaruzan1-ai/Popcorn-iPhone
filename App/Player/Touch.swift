@@ -176,3 +176,31 @@ struct FingerPad: UIViewRepresentable {
     func makeUIView(context: Context) -> Pad { Pad(frame: .zero) }
     func updateUIView(_ v: Pad, context: Context) { v.tell = tell }
 }
+
+/// Only a finger that goes sideways, so that the list under it can still be scrolled.
+struct SidePan: UIViewRepresentable {
+    let moved: (_ by: CGFloat, _ width: CGFloat) -> Void
+
+    final class Surface: UIView, UIGestureRecognizerDelegate {
+        var moved: (CGFloat, CGFloat) -> Void = { _, _ in }
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            let g = UIPanGestureRecognizer(target: self, action: #selector(pan))
+            g.delegate = self
+            addGestureRecognizer(g)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let v = (g as? UIPanGestureRecognizer)?.velocity(in: self) else { return true }
+            return abs(v.x) > abs(v.y)
+        }
+        @objc private func pan(_ g: UIPanGestureRecognizer) {
+            guard g.state == .began || g.state == .changed else { return }
+            let by = g.translation(in: self).x
+            g.setTranslation(.zero, in: self)
+            moved(by, max(1, bounds.width))
+        }
+    }
+    func makeUIView(context: Context) -> Surface { Surface() }
+    func updateUIView(_ v: Surface, context: Context) { v.moved = moved }
+}

@@ -573,7 +573,7 @@ final class MPVEngine: PlayerEngine {
     private func look() {
         let s = style, small = floater.on || floater.ready
         core?.set("sub-scale", String(format: "%.2f", small ? s.pip ?? SubtitleStyle.usualPip : s.size))
-        core?.set("sub-color", small && bright ? "#999999" : SubtitleStyle.colors[min(max(0, s.color), SubtitleStyle.colors.count - 1)].hex)
+        core?.set("sub-color", small && bright ? "#999999" : s.tone.hex)
         core?.set("sub-pos", "\(Int(100 - s.height * 100))")
         core?.set("sub-bold", s.bold == true ? "yes" : "no")
         core?.set("sub-outline-size", String(format: "%.2f", 1.65 * (s.outline ?? 1)))

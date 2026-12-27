@@ -244,8 +244,15 @@ struct SubtitleStyle: Codable, Equatable {
     var height = 0.06           // how far from the bottom, of the screen
     var pip: Double?            // the size in the floating window, which has a measure of its own
     var bold: Bool?
+    var light: Double?          // 0.3 ... 1: in a dark room, and over HDR, white is too much
     var outline: Double?        // 0 ... 2, how strong the dark edge is
     static let usualPip = 1.3
+    /// The color as it is shown, with its brightness.
+    var tone: (hex: String, color: Color) {
+        let c = Self.colors[min(max(0, color), Self.colors.count - 1)], k = light ?? 1, n = Int(c.hex.dropFirst(), radix: 16) ?? 0xFFFFFF
+        let rgb = [16, 8, 0].map { Double(n >> $0 & 255) * k }
+        return (String(format: "#%02X%02X%02X", Int(rgb[0]), Int(rgb[1]), Int(rgb[2])), Color(red: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255))
+    }
     static let colors: [(name: String, hex: String, color: Color)] = [("לבן", "#FFFFFF", .white), ("צהוב", "#FFE14D", Color(red: 1, green: 0.88, blue: 0.3)),
                                                                      ("אפור", "#C8C8C8", Color(white: 0.78)), ("תכלת", "#8FE3FF", Color(red: 0.56, green: 0.89, blue: 1))]
     private static let key = "subtitleStyle"
@@ -266,7 +273,7 @@ struct SubtitleText: View {
             // A line with Hebrew in it runs from right to left, also when it opens with a name in English.
             Text(text.split(separator: "\n").map { (SubtitleFile.rightToLeft(String($0)) ? "\u{2067}" : "\u{2068}") + $0 + "\u{2069}" }.joined(separator: "\n"))
                 .font(.system(size: max(15, min(screen.width, screen.height) * (Pad.on ? 0.042 : 0.056)) * style.size, weight: style.bold == true ? .heavy : .semibold))
-                .foregroundStyle(SubtitleStyle.colors[min(max(0, style.color), SubtitleStyle.colors.count - 1)].color)
+                .foregroundStyle(style.tone.color)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
                 .shadow(color: .black.opacity(min(1, edge)), radius: edge).shadow(color: .black.opacity(min(1, edge)), radius: edge).shadow(color: .black.opacity(0.7 * min(1, edge)), radius: 4 * edge, y: 1)

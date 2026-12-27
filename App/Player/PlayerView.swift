@@ -88,7 +88,9 @@ struct PlayerPage: View {
 
     @State private var fastLocked = false
     @State private var askTV = false
-    private var keysOn: Bool { shown && !locked && !curtain }
+    @State private var beside = false           // there is room for a panel next to the picture
+    private var card: Panel? { beside ? sheet : nil }
+    private var keysOn: Bool { shown && !locked && !curtain && card == nil }
 
     enum Panel: String, Identifiable { case sources, words, sound, episodes; var id: String { rawValue } }
     private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
@@ -101,7 +103,8 @@ struct PlayerPage: View {
                 VolumeKnob().frame(width: 100, height: 30).clipped().allowsHitTesting(false)       // under the picture, where nobody sees it
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
-                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on) }
+                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on)
+                        .padding(.trailing, card == nil ? 0 : Self.cardSize(g.size).width + 24) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.floating { Label("הסרט בחלון הצף", systemImage: "pip.enter").font(.headline).foregroundStyle(.white.opacity(0.7)).allowsHitTesting(false).offset(y: 80) }
                 if model.waiting && model.stage == .on { Filling(clock: model.clock) }
@@ -117,7 +120,10 @@ struct PlayerPage: View {
                 if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
+                if let p = card { sidePanel(p, g.size) }
             }
+            .onChange(of: g.size, initial: true) { _, s in beside = Pad.on || s.width > s.height }
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: card)
         }
         .ignoresSafeArea()
         .environment(\.layoutDirection, .leftToRight)       // time runs from left to right, also in Hebrew
@@ -125,15 +131,8 @@ struct PlayerPage: View {
         .statusBarHidden(!shown)
         .persistentSystemOverlays(shown ? .automatic : .hidden)
         .preferredColorScheme(.dark)
-        .sheet(item: $sheet, onDismiss: rest) { p in
-            Group {
-                switch p {
-                case .sources: SourcesPanel(model: model) { sheet = nil }
-                case .words: WordsPanel(model: model)
-                case .sound: SoundPanel(model: model)
-                case .episodes: EpisodesPanel(model: model) { sheet = nil }
-                }
-            }
+        .sheet(item: Binding(get: { beside ? nil : sheet }, set: { if !beside { sheet = $0 } }), onDismiss: rest) { p in
+            panel(p)
             .environment(\.layoutDirection, .rightToLeft)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -158,6 +157,39 @@ struct PlayerPage: View {
             if s == .choosing { sheet = .sources }
             if s == .on { rest() } else { curtain = true }
         }
+    }
+
+    @ViewBuilder private func panel(_ p: Panel) -> some View {
+        switch p {
+        case .sources: SourcesPanel(model: model) { sheet = nil; rest() }
+        case .words: WordsPanel(model: model)
+        case .sound: SoundPanel(model: model)
+        case .episodes: EpisodesPanel(model: model) { sheet = nil; rest() }
+        }
+    }
+    private static func cardSize(_ s: CGSize) -> CGSize {
+        CGSize(width: min(Pad.on ? 430 : 370, s.width * 0.46), height: min(640, s.height - (Pad.on ? 120 : 24)))
+    }
+    /// The film goes on beside it. A tap on the film puts it away.
+    private func sidePanel(_ p: Panel, _ size: CGSize) -> some View {
+        let c = Self.cardSize(size), side = max(16, max(Self.edges.left, Self.edges.right) - 12)
+        func away() { sheet = nil; rest() }
+        return ZStack(alignment: .trailing) {
+            Color.black.opacity(0.001).onTapGesture(perform: away).accessibilityHidden(true)
+            panel(p)
+                .environment(\.closePanel, away)
+                .environment(\.layoutDirection, .rightToLeft)
+                .scrollContentBackground(.hidden)
+                .background(Color(white: 0.08).opacity(0.5))
+                .background(.ultraThinMaterial)
+                .frame(width: c.width, height: c.height)
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.16), lineWidth: 0.7).allowsHitTesting(false))
+                .shadow(color: .black.opacity(0.4), radius: 24)
+                .padding(.trailing, side)
+        }
+        .frame(width: size.width, height: size.height)
+        .transition(.move(edge: .trailing).combined(with: .opacity))
     }
 
     /// A small sign that the words are here, once for every file, and not before the film is.
@@ -407,52 +439,70 @@ struct PlayerPage: View {
                     }
                     .foregroundStyle(.white)
                     Spacer(minLength: 8)
+                    if wide {
+                        TimelineView(.everyMinute) { c in Text(c.date, format: .dateTime.hour().minute()).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.75)) }
+                            .padding(.trailing, 6)
+                    }
                     if model.stage == .on {
                         key("tv", "להמשיך בטלוויזיה") { askTV = true }
+                        key(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
                         if model.engine?.floats == true { key("pip.enter", "חלון צף") { model.float() } }
-                        if !Pad.on { key("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) } }
-                        key("lock", "נעילת המסך") {
-                            locked = true
-                            model.say("המסך נעול")
-                            rest()
-                        }
                     }
                 }
                 .padding(.top, wide ? 22 : edges.top + 6)
                 Spacer()
                 if model.stage == .on {
-                    VStack(spacing: 10) {
-                        HStack(spacing: 10) {
-                            key("captions.bubble", "כתוביות") { sheet = .words }
-                            key("waveform", "קול") { sheet = .sound }
-                            key("list.bullet.rectangle", "מקורות") { sheet = .sources }
-                            if model.isTV { key("square.stack.fill", "כל הפרקים") { sheet = .episodes } }
-                            key(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
-                            Spacer(minLength: 0)
-                            if let n = model.next {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "forward.end.fill")
-                                    if wide { Text("הפרק הבא").lineLimit(1) }
-                                }
-                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                                .padding(.horizontal, 15).frame(height: 44).plateKey(Capsule())
-                                .press("הפרק הבא") { model.go(n) }
-                            }
-                        }
+                    VStack(spacing: wide ? 6 : 14) {
                         SeekBar(clock: model.clock, glimpse: model.glimpse, length: model.length, short: model.health == 0, seek: { model.seek($0) }, peek: { model.peek($0) }, touched: { hiding?.cancel() }, left: rest)
+                        if wide {
+                            ZStack {
+                                HStack(spacing: 10) { lists; Spacer(); tracks }
+                                transport
+                            }
+                        } else {
+                            transport
+                            HStack(spacing: 10) { lists; Spacer(); tracks }
+                        }
                     }
-                    .padding(.bottom, wide ? 18 : edges.bottom + 8)
+                    .padding(.bottom, wide ? 16 : edges.bottom + 8)
                 }
             }
             .padding(.horizontal, side)
-            if model.stage == .on && !model.waiting {
-                HStack(spacing: wide ? 64 : 40) {
-                    big("gobackward.\(Int(Prefs.jump))", 30, "אחורה") { model.jump(-Prefs.jump) }
-                    big(model.paused ? "play.fill" : "pause.fill", 44, model.paused ? "נגן" : "עצור") { model.toggle() }
-                    big("goforward.\(Int(Prefs.jump))", 30, "קדימה") { model.jump(Prefs.jump) }
+            // Out of the way of the picture, each under a thumb.
+            if model.stage == .on {
+                HStack {
+                    key("lock", "נעילת המסך") {
+                        locked = true
+                        model.say("המסך נעול")
+                        rest()
+                    }
+                    Spacer()
+                    if !Pad.on { key("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) } }
                 }
+                .padding(.horizontal, side)
             }
         }
+    }
+
+    /// Under the picture and not on it.
+    private var transport: some View {
+        HStack(spacing: 18) {
+            small("gobackward.\(Int(Prefs.jump))", "אחורה") { model.jump(-Prefs.jump) }
+            Image(systemName: model.paused ? "play.fill" : "pause.fill").font(.system(size: 26, weight: .semibold)).foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 84, height: 56).plateKey(Capsule())
+                .press(model.paused ? "נגן" : "עצור") { rest(); model.toggle() }
+            small("goforward.\(Int(Prefs.jump))", "קדימה") { model.jump(Prefs.jump) }
+        }
+    }
+    @ViewBuilder private var lists: some View {
+        key("list.bullet.rectangle", "מקורות") { sheet = .sources }
+        if model.isTV { key("square.stack.fill", "כל הפרקים") { sheet = .episodes } }
+        if let n = model.next { key("forward.end.fill", "הפרק הבא") { model.go(n) } }
+    }
+    @ViewBuilder private var tracks: some View {
+        key("waveform", "קול") { sheet = .sound }
+        key("captions.bubble", "כתוביות") { sheet = .words }
     }
 
     private func key(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
@@ -460,10 +510,8 @@ struct PlayerPage: View {
             .press(name) { rest(); action() }
     }
 
-    private func big(_ symbol: String, _ size: CGFloat, _ name: String, _ action: @escaping () -> Void) -> some View {
-        Image(systemName: symbol).font(.system(size: size, weight: .semibold)).foregroundStyle(.white)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: size + 40, height: size + 40).plateKey(Circle())
+    private func small(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Image(systemName: symbol).font(.system(size: 21, weight: .semibold)).foregroundStyle(.white).frame(width: 50, height: 50).plateKey(Circle())
             .press(name) { rest(); action() }
     }
 
@@ -513,7 +561,7 @@ private struct Words: View {
             SubtitleText(text: clock.words, style: style, screen: screen)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, max(screen.height * style.height, lifted ? 122 : 0))
+        .padding(.bottom, max(screen.height * style.height, lifted ? (screen.width > screen.height ? 128 : 220) : 0))
         .animation(.easeOut(duration: 0.2), value: lifted)
         .allowsHitTesting(false)
     }
@@ -561,6 +609,8 @@ private struct SeekBar: View {
                         .animation(.easeInOut(duration: 1.2), value: ready)
                         .animation(.easeInOut(duration: 0.8), value: short)
                     Capsule().fill(.white).frame(width: w * part)
+                    Capsule().fill(.white).frame(width: 4, height: held == nil ? 18 : 26).shadow(color: .black.opacity(0.5), radius: 3)
+                        .frame(height: 0).offset(x: min(w - 4, max(0, w * part - 2)))
                 }
                 .frame(height: held == nil ? 6 : 12)
                 .frame(maxHeight: .infinity)
@@ -685,16 +735,33 @@ private struct EpisodesPanel: View {
     }
 }
 
-/// Lying down a panel covers the whole screen, and nothing shows that it can be pulled away.
+private struct ClosePanelKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+private extension EnvironmentValues {
+    /// Set where a panel stands beside the film and is not a sheet of its own.
+    var closePanel: (() -> Void)? {
+        get { self[ClosePanelKey.self] }
+        set { self[ClosePanelKey.self] = newValue }
+    }
+}
+
 private struct CloseKey: ViewModifier {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closePanel) private var closePanel
     func body(content: Content) -> some View {
         content.toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button { Haptics.tick(); dismiss() } label: { Image(systemName: "xmark").font(.system(size: 15, weight: .bold)) }
+                Button { Haptics.tick(); if let closePanel { closePanel() } else { dismiss() } } label: { Image(systemName: "xmark").font(.system(size: 15, weight: .bold)) }
                     .accessibilityLabel("סגירה")
             }
         }
+        .modifier(SeeThrough())
+    }
+}
+/// Beside the film the pages of a panel let its glass show.
+private struct SeeThrough: ViewModifier {
+    @Environment(\.closePanel) private var closePanel
+    func body(content: Content) -> some View {
+        if closePanel != nil { content.containerBackground(Color.clear, for: .navigation) } else { content }
     }
 }
 private extension View {
@@ -824,17 +891,16 @@ private struct WordsPanel: View {
                     }
                 }
                 Section("תיקון ידני") {
-                    LabeledContent(model.delay == 0 ? "ללא שינוי" : model.delay > 0 ? "הכתוביות מאוחרות ב-" : "הכתוביות מוקדמות ב-",
-                                   value: model.delay == 0 ? "" : String(format: "%.2f שנ׳", abs(model.delay)))
-                    HStack(spacing: 8) {
-                        ForEach([-0.5, -0.1, 0.1, 0.5], id: \.self) { d in
-                            Button((d > 0 ? "+" : "−") + abs(d).formatted()) {
-                                Haptics.tick()
-                                model.shift(model.delay + d)
-                            }
-                            .buttonStyle(.bordered)
-                            .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        shift(-0.5)
+                        shift(-0.1)
+                        VStack(spacing: 1) {
+                            Text(model.delay == 0 ? "0" : (model.delay > 0 ? "+" : "−") + String(format: "%.1f", abs(model.delay))).font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
+                            Text(model.delay == 0 ? "שניות" : model.delay > 0 ? "מאוחר יותר" : "מוקדם יותר").font(.caption2).foregroundStyle(Color.secondary)
                         }
+                        .frame(maxWidth: .infinity)
+                        shift(0.1)
+                        shift(0.5)
                     }
                     if model.canChoose { NavigationLink("לפי שורה: לוחצים על מה שאומרים עכשיו") { LinesPanel(model: model) } }
                     if model.synced { Label("סונכרן לבד לפי הכתוביות שבתוך הסרטון", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(Color.secondary) }
@@ -846,6 +912,18 @@ private struct WordsPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .closeKey()
         }
+    }
+
+    private func shift(_ d: Double) -> some View {
+        Button {
+            Haptics.tick()
+            model.shift(model.delay + d)
+        } label: {
+            Text((d > 0 ? "+" : "−") + abs(d).formatted()).font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+                .frame(width: 46, height: 40).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(d > 0 ? "לאחר ב-\(d.formatted()) שניות" : "להקדים ב-\(abs(d).formatted()) שניות")
     }
 
     private func choice(_ name: String, _ more: String?, _ on: Bool, _ action: @escaping () -> Void) -> some View {
@@ -890,8 +968,76 @@ private struct LinesPanel: View {
                 if let i = lines.lastIndex(where: { $0.from <= t }) { DispatchQueue.main.async { proxy.scrollTo(i, anchor: .center) } }
             }
         }
+        .modifier(SeeThrough())
         .navigationTitle("מה אומרים עכשיו?")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A value that is its own slider: the name is written inside, and a finger that goes sideways fills it.
+private struct FillBar: View {
+    let name: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let text: (Double) -> String
+    @State private var loose: Double?           // between the steps
+    @State private var rested: Task<Void, Never>?
+
+    init(_ name: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double, text: @escaping (Double) -> String) {
+        self.name = name
+        _value = value
+        self.range = range
+        self.step = step
+        self.text = text
+    }
+
+    private var part: Double { min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound))) }
+    private func words(_ color: Color) -> some View {
+        HStack {
+            Text(name)
+            Spacer()
+            Text(text(value)).monospacedDigit()
+        }
+        .font(.system(size: 15, weight: .semibold)).foregroundStyle(color).lineLimit(1).padding(.horizontal, 14).frame(maxHeight: .infinity)
+    }
+    private func set(_ v: Double) {
+        let to = min(range.upperBound, max(range.lowerBound, (v / step).rounded() * step))
+        guard abs(to - value) > step / 2 else { return }
+        value = to
+        Haptics.tick()
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Color.white.opacity(0.12)
+                words(.white)
+                // The same words in black, only where it is full.
+                ZStack(alignment: .leading) { Color.white; words(.black).frame(width: g.size.width) }
+                    .frame(width: g.size.width * part, alignment: .leading).clipped()
+            }
+            .animation(.easeOut(duration: 0.12), value: value)
+        }
+        .frame(height: 42)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay {
+            // The panels are in Hebrew, so it fills from the right.
+            SidePan { by, width in
+                let v = min(range.upperBound, max(range.lowerBound, (loose ?? value) - Double(by / width) * (range.upperBound - range.lowerBound)))
+                loose = v
+                set(v)
+                rested?.cancel()
+                rested = Task {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    if !Task.isCancelled { loose = nil }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue(text(value))
+        .accessibilityAdjustableAction { set(value + ($0 == .increment ? step : -step)) }
     }
 }
 
@@ -905,14 +1051,17 @@ struct StyleSection: View {
             }
             .frame(height: 92)
             .listRowInsets(EdgeInsets())
-            LabeledContent("גודל") { Slider(value: $style.size, in: 0.6...2, step: 0.1).frame(width: 190) }
-            LabeledContent("בחלון הצף") {
-                Slider(value: Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), in: 0.7...2.2, step: 0.1).frame(width: 190)
+            Group {
+                FillBar("גודל", $style.size, 0.6...2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
+                FillBar("בהירות", Binding(get: { style.light ?? 1 }, set: { style.light = $0 }), 0.3...1, 0.05) { "\(Int(($0 * 100).rounded()))%" }
+                FillBar("היסט אנכי", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
+                FillBar("קו מתאר", Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), 0...2, 0.1) { $0 < 0.05 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
+                FillBar("רקע", $style.back, 0...0.9, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
+                FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
             }
-            LabeledContent("היסט אנכי") { Slider(value: $style.height, in: 0...0.45, step: 0.01).frame(width: 190) }
+            .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+            .listRowSeparator(.hidden)
             Toggle("אותיות עבות", isOn: Binding(get: { style.bold == true }, set: { style.bold = $0 }))
-            LabeledContent("קו מתאר") { Slider(value: Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), in: 0...2, step: 0.25).frame(width: 190) }
-            LabeledContent("רקע") { Slider(value: $style.back, in: 0...0.9, step: 0.1).frame(width: 190) }
             Picker("צבע", selection: $style.color) {
                 ForEach(SubtitleStyle.colors.indices, id: \.self) { Text(SubtitleStyle.colors[$0].name).tag($0) }
             }
