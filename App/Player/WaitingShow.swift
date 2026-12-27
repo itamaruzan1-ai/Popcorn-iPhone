@@ -12,6 +12,7 @@ struct WaitingShow: View {
     @State private var world = PopcornWorld()
     @State private var start = Date()           // of the popping
     @State private var begun = Date()           // of the page
+    @State private var luck = Int.random(in: 0..<5000)      // no two times are alike
     @State private var finale: Date?
     @State private var logo: UIImage?
     @State private var named = false
@@ -145,13 +146,14 @@ struct WaitingShow: View {
     }
 
     private static let grains: [Image] = (1...4).map { Image("Corn\($0)") }
+    private static let popped: [Image] = KernelArt.largeImages.map { Image(uiImage: $0) }
     private static func chance(_ i: Int, _ salt: Double) -> Double { let v = sin(Double(i) * 12.9898 + salt * 78.233) * 43758.5453; return v - v.rounded(.down) }
 
     /// Handfuls are thrown in from the sides of the screen, never from under the poster. What lies in the pot hops as it gets warm.
     private func corn(_ p: Place, _ now: Date) -> some View {
         let t = now.timeIntervalSince(begun), stop = hot ? start.timeIntervalSince(begun) : .infinity
         return Canvas { ctx, size in
-            let pictures = Self.grains.map { ctx.resolve($0) }
+            let pictures = Self.grains.map { ctx.resolve($0) }, white = Self.popped.map { ctx.resolve($0) }
             func draw(_ i: Int, _ x: Double, _ y: Double, _ turn: Double, _ side: Double) {
                 var c = ctx
                 c.translateBy(x: x, y: y)
@@ -170,18 +172,37 @@ struct WaitingShow: View {
                 draw(i, middle + place * half + (Self.chance(i, 3) - 0.5) * side * 0.5, rim + side * 0.45 + depth + (Self.chance(i, 4) - 0.5) * side * 0.3 - hop, 6.28 * Self.chance(i, 5) + (hop > 0 ? 1.4 * at : 0), side)
             }
             // A handful from one side, then from the other. Lying down the poster stands on the left, so they all come from the right.
-            let wide = size.width > size.height, high = Double(p.pot.minY) - Double(p.pot.width) * 0.62, long = 0.8
+            let wide = size.width > size.height, high = Double(p.pot.minY) - Double(p.pot.width) * 0.62
             for n in 0..<60 {
-                let at = 0.1 + Double(n) * (n < 5 ? 0.62 : 1.25) - (n < 5 ? 0 : 3.15)
-                if at > t || at > stop { break }
-                let right = wide || n % 2 == 1
-                for k in 0..<9 {
-                    let i = n * 9 + k, s = (t - at - 0.03 * Double(k) - 0.05 * Self.chance(i, 1)) / long
+                let u = n + luck
+                let at = 0.1 + Double(n) * (n < 5 ? 0.62 : 1.25) - (n < 5 ? 0 : 3.15) + (n == 0 ? 0 : 0.35 * Self.chance(u, 11))
+                if at - 0.35 > t || at > stop { break }
+                let right = wide || (n + luck) % 2 == 1
+                // Once four of them, once ten; a small throw is lower and slower.
+                let many = 4 + Int(7 * Self.chance(u, 12)), throwing = 0.74 + 0.16 * Self.chance(u, 13), aim = 30 * (Self.chance(u, 14) - 0.5)
+                for k in 0..<many {
+                    let i = u * 11 + k, s = (t - at - 0.03 * Double(k) - 0.07 * Self.chance(i, 1)) / throwing
                     guard s > 0, s < 1 else { continue }
                     let from = right ? Double(size.width) + 24 : -24, to = middle + (right ? 1 : -1) * half * (0.5 + 0.45 * Self.chance(i, 2))
-                    let y0 = high + 46 * (Self.chance(i, 6) - 0.5), up = 34.0, y1 = rim + side * 0.6
+                    let y0 = high + aim + 46 * (Self.chance(i, 6) - 0.5), up = 34.0, y1 = rim + side * 0.6
                     draw(i, from + (to - from) * s, y0 - up * s + (y1 - y0 + up) * s * s, 6.28 * Self.chance(i, 7) + (right ? -5 : 5) * s, side)
                 }
+            }
+            // Now and then one is ready before the others, and jumps out over the edge.
+            let reach = Double(p.pot.width)
+            for n in 0..<30 {
+                let u = n + luck, at = 2.2 + Double(n) * 4.6 + 1.8 * Self.chance(u, 21), s = t - at
+                if at > t || at > stop { break }
+                guard s < 1.3 else { continue }
+                let way: Double = wide || Self.chance(u, 22) > 0.5 ? 1 : -1, speed = reach * (0.86 + 0.16 * Self.chance(u, 23)), rise = 330 + 50 * Self.chance(u, 24)
+                let x = middle + way * (reach * 0.12 + speed * s), y = rim - rise * s + 540 * s * s
+                let big = reach * 0.15 * min(1, 0.35 + s * 7)
+                var c = ctx
+                c.opacity = 1 - Self.clamp((y - Double(p.pot.midY)) / Double(p.pot.height * 0.6))
+                c.translateBy(x: x, y: y)
+                c.rotate(by: .radians(6.28 * Self.chance(u, 25) + way * 5 * s))
+                let picture = white[(n + luck) % max(1, white.count)], shape = picture.size.height / max(1, picture.size.width)
+                c.draw(picture, in: CGRect(x: -big / 2, y: -big * shape / 2, width: big, height: big * shape))
             }
         }
         .allowsHitTesting(false)
