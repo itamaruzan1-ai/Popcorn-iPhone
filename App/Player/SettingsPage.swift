@@ -13,6 +13,7 @@ struct SettingsPage: View {
     @AppStorage("mostLinesMobile") private var mobile = 1080
     @AppStorage("jump") private var jump = 10
     @AppStorage("autoNext") private var next = true
+    @AppStorage("autoSync") private var sync = true
     @AppStorage("playBehind") private var behind = false
 
     var body: some View {
@@ -58,6 +59,7 @@ struct SettingsPage: View {
                 Section("נגן") {
                     Toggle("לעבור לבד לפרק הבא", isOn: $next)
                     Toggle("להמשיך לשמוע כשהאפליקציה ברקע", isOn: $behind)
+                    Toggle("לסנכרן כתוביות לבד", isOn: $sync)
                     Picker("קפיצה", selection: $jump) { ForEach([5, 10, 15, 30], id: \.self) { Text("\($0) שניות").tag($0) } }
                     Picker("כתוביות", selection: $language) {
                         Text("ללא").tag("")

@@ -11,6 +11,7 @@ enum Prefs {
     static var mostMobile: Int { d.object(forKey: "mostLinesMobile") as? Int ?? 1080 }
     static var jump: Double { Double(d.object(forKey: "jump") as? Int ?? 10) }
     static var next: Bool { d.object(forKey: "autoNext") as? Bool ?? true }
+    static var sync: Bool { d.object(forKey: "autoSync") as? Bool ?? true }
     static var behind: Bool { d.object(forKey: "playBehind") as? Bool ?? false }
 }
 
@@ -52,8 +53,16 @@ final class PlayerModel: ObservableObject {
     @Published var closing = false
     @Published var filled = false { didSet { engine?.fill(filled) } }
     @Published var rate = 1.0 { didSet { engine?.speed(rate); tellPhone() } }
+    @Published private(set) var floating = false
+    @Published private(set) var synced = false          // by itself, from the track inside the video
     @Published var delay = 0.0 { didSet { engine?.subtitles(style, delay: delay) } }
-    @Published var style = SubtitleStyle.saved { didSet { SubtitleStyle.saved = style; engine?.subtitles(style, delay: delay) } }
+    @Published var style = SubtitleStyle.saved {
+        didSet {
+            SubtitleStyle.saved = style
+            engine?.subtitles(style, delay: delay)
+            (engine as? MPVEngine)?.words(clock.words)
+        }
+    }
     let clock = PlayerClock()
 
     private var ids: [String] = []
@@ -68,6 +77,9 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var broken: [String: String] = [:]      // files of words that didn't open, and why
     private var goal: Double?                   // where a seek is on its way to
     private var goalSet = Date()
+    private var lines: [Double] = []            // when lines inside the video began
+    private var byHand = false                  // the owner set the time himself
+    private var floatSoon = false
     private var last = Date()
     private var unsaved = 0.0
     private var listeners: [NSObjectProtocol] = []
@@ -97,6 +109,10 @@ final class PlayerModel: ObservableObject {
         next = nil
         chosenWords = false
         broken = [:]
+        lines = []
+        byHand = false
+        synced = false
+        delay = 0
         clock.words = ""
         work = Task {
             guard AddonStore.shared.addons.contains(where: \.on) else {
@@ -248,6 +264,7 @@ final class PlayerModel: ObservableObject {
             if stage == .starting { stage = .on }
             guardian?.cancel()
             tellPhone()
+            if floatSoon { floatSoon = false; engine?.float() }
         case .time(let t): moved(t)
         case .buffered(let t): clock.buffered = t
         case .waiting(let on):
@@ -262,7 +279,10 @@ final class PlayerModel: ObservableObject {
         case .tracks(let l):
             let new = tracks.isEmpty && !l.isEmpty
             tracks = l
-            if new { choose() }
+            if new { choose(); listen() }
+        case .line(let t): heardLine(t)
+        case .floating(let on): floating = on
+        case .note(let s): say(s)
         case .ended: finished()
         case .failed: fail()
         }
@@ -274,7 +294,10 @@ final class PlayerModel: ObservableObject {
         clock.time = t
         if picked != nil {
             let now = SubtitleFile.at(t - delay, in: cues)
-            if now != clock.words { clock.words = now }
+            if now != clock.words {
+                clock.words = now
+                (engine as? MPVEngine)?.words(now)
+            }
         }
         let passed = Date().timeIntervalSince(last)
         guard passed >= 5 else { return }
@@ -331,10 +354,57 @@ final class PlayerModel: ObservableObject {
     }
     private func mark(_ id: String?, _ kind: Track.Kind) { for i in tracks.indices where tracks[i].kind == kind { tracks[i].on = tracks[i].id == id } }
 
+    // MARK: in time
+
+    /// By the owner. From then on nothing changes it by itself.
+    func shift(_ to: Double) {
+        byHand = true
+        synced = false
+        delay = min(300, max(-300, (to * 100).rounded() / 100))
+    }
+    /// "This is what they are saying now."
+    func now(_ c: Cue) { shift(clock.time - c.from) }
+    /// The lines around this moment, to choose from.
+    var around: [Cue] {
+        let t = clock.time - delay
+        return cues.filter { $0.from > t - 120 && $0.from < t + 180 }
+    }
+    var canChoose: Bool { !cues.isEmpty }
+
+    /// A track inside the video, of any language, keeps the time for the add-ons' words.
+    private func listen() {
+        guard let m = engine as? MPVEngine else { return }
+        m.listen(Prefs.sync && picked != nil ? tracks.first { $0.kind == .subtitle && !$0.on } : nil)
+    }
+    private func heardLine(_ t: Double) {
+        guard Prefs.sync, !byHand, picked != nil, !cues.isEmpty, !lines.contains(where: { abs($0 - t) < 0.05 }) else { return }
+        lines = (lines + [t]).suffix(16)
+        guard let d = Sync.delay(lines, cues) else { return }
+        if abs(d - delay) > 0.15 {
+            delay = (d * 100).rounded() / 100
+            say("הכתוביות סונכרנו")
+        }
+        synced = true
+    }
+
+    func float() {
+        // Apple's window has no place for the add-ons' words, mpv's has.
+        if engine is AppleEngine, picked != nil, let s = source {
+            apart.insert(s.id)
+            floatSoon = true
+            return play(s, from: clock.time)
+        }
+        engine?.float()
+    }
+
     private func own(_ s: OuterSubtitle?) {
         picked = s
         cues = []
         clock.words = ""
+        lines = []
+        (engine as? MPVEngine)?.words("")
+        (engine as? AppleEngine)?.alone(s == nil)
+        listen()
         guard let s else { return }
         Task {
             let r = await SubtitleFile.load(s.url)
@@ -404,7 +474,7 @@ final class PlayerModel: ObservableObject {
 
     private func behind(_ on: Bool) {
         keep()
-        guard let m = engine as? MPVEngine else { return }
+        guard let m = engine as? MPVEngine, !m.behind(on) else { return }
         if on && !Prefs.behind { m.pause() }
         m.picture(!on)
     }

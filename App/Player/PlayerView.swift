@@ -79,6 +79,7 @@ struct PlayerPage: View {
     @State private var hand: Hand?              // what a finger is doing now
     @State private var flash: (forward: Bool, seconds: Double, id: Int)?
     @State private var fast = false
+    @State private var light: CGFloat?          // the phone's own brightness, to give back
     @State private var before = 1.0             // the speed before a long press
 
     enum Panel: String, Identifiable { case sources, words, sound; var id: String { rawValue } }
@@ -92,8 +93,9 @@ struct PlayerPage: View {
                 VolumeKnob().frame(width: 100, height: 30).clipped().allowsHitTesting(false)       // under the picture, where nobody sees it
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
-                Words(clock: model.clock, style: model.style, screen: g.size, lifted: shown && model.stage == .on)
+                if !model.floating { Words(clock: model.clock, style: model.style, screen: g.size, lifted: shown && model.stage == .on) }
                 FingerPad(tell: finger).accessibilityHidden(true)
+                if model.floating { Label("הסרט בחלון הצף", systemImage: "pip.enter").font(.headline).foregroundStyle(.white.opacity(0.7)).allowsHitTesting(false).offset(y: 80) }
                 if model.stage != .on { WaitingPage(model: model, choose: { sheet = .sources }) }
                 if model.waiting && model.stage == .on { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
                 feedback
@@ -134,6 +136,7 @@ struct PlayerPage: View {
     }
 
     private func leave() {
+        if let light { UIScreen.main.brightness = light }
         model.close()
         PopcornDelegate.turn(.portrait)
         dismiss()
@@ -179,6 +182,11 @@ struct PlayerPage: View {
             fast = true
             model.rate = 2
             Haptics.strong()
+        case .slide(let x):
+            // Held, and moved to the side: slower or faster.
+            guard fast else { return }
+            let v = min(4, max(0.5, 2 + (x / 45).rounded() * 0.25))
+            if v != model.rate { Haptics.tick(); model.rate = v }
         case .pinch(let on):
             if model.filled != on { Haptics.tick(); model.filled = on; model.say(on ? "ממלא את המסך" : "התמונה המלאה") }
         case .drag(let from, let by, let first): drag(from, by, first, size)
@@ -205,6 +213,7 @@ struct PlayerPage: View {
                 guard model.length > 0 else { return }
                 hand = Hand(kind: .seek, from: model.clock.time, now: model.clock.time)
             } else if from.x < size.width / 2 {
+                if light == nil { light = UIScreen.main.brightness }
                 hand = Hand(kind: .light, from: Double(UIScreen.main.brightness), now: Double(UIScreen.main.brightness))
             } else {
                 hand = Hand(kind: .volume, from: Double(VolumeKnob.level), now: Double(VolumeKnob.level))
@@ -261,7 +270,7 @@ struct PlayerPage: View {
             }
             if fast {
                 VStack {
-                    Label("מהירות כפולה", systemImage: "forward.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                    Label("×\(model.rate.formatted())", systemImage: "forward.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 16).frame(height: 36).glassKey(Capsule())
                     Spacer()
                 }
@@ -326,7 +335,7 @@ struct PlayerPage: View {
                     Spacer(minLength: 8)
                     if model.stage == .on {
                         AirPlayKey().frame(width: 44, height: 44).glassKey(Circle()).accessibilityLabel("AirPlay")
-                        if model.engine?.floats == true { key("pip.enter", "חלון צף") { model.engine?.float() } }
+                        if model.engine?.floats == true { key("pip.enter", "חלון צף") { model.float() } }
                         key("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) }
                         key("lock", "נעילת המסך") {
                             locked = true
@@ -607,10 +616,21 @@ private struct WordsPanel: View {
                     if model.outer.count > outer.count { Button("כל השפות (\(model.outer.count))") { every = true } }
                 }
                 Section("סנכרון") {
-                    Stepper(value: $model.delay, in: -60...60, step: 0.25) {
-                        LabeledContent(model.delay == 0 ? "מסונכרן" : model.delay > 0 ? "מאוחר יותר" : "מוקדם יותר", value: String(format: "%.2f שנ׳", abs(model.delay)))
+                    LabeledContent(model.delay == 0 ? "ללא שינוי" : model.delay > 0 ? "הכתוביות מאוחרות ב-" : "הכתוביות מוקדמות ב-",
+                                   value: model.delay == 0 ? "" : String(format: "%.2f שנ׳", abs(model.delay)))
+                    HStack(spacing: 8) {
+                        ForEach([-0.5, -0.1, 0.1, 0.5], id: \.self) { d in
+                            Button((d > 0 ? "+" : "−") + abs(d).formatted()) {
+                                Haptics.tick()
+                                model.shift(model.delay + d)
+                            }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        }
                     }
-                    if model.delay != 0 { Button("איפוס") { model.delay = 0 } }
+                    if model.canChoose { NavigationLink("לפי שורה: לוחצים על מה שאומרים עכשיו") { LinesPanel(model: model) } }
+                    if model.synced { Label("סונכרן לבד לפי הכתוביות שבתוך הסרטון", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
+                    if model.delay != 0 { Button("איפוס") { model.shift(0) } }
                 }
                 StyleSection(style: $model.style)
             }
@@ -636,6 +656,36 @@ private struct WordsPanel: View {
     }
 }
 
+/// The lines around this moment. The one that is heard is pressed, and the rest follow it.
+private struct LinesPanel: View {
+    @ObservedObject var model: PlayerModel
+    @State private var lines: [Cue] = []
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List(Array(lines.enumerated()), id: \.offset) { i, c in
+                Button {
+                    Haptics.strong()
+                    model.now(c)
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(clockText(c.from + model.delay)).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                        Text(c.text).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                    }
+                }
+                .id(i)
+            }
+            .onAppear {
+                lines = model.around
+                let t = model.clock.time - model.delay
+                if let i = lines.lastIndex(where: { $0.from <= t }) { DispatchQueue.main.async { proxy.scrollTo(i, anchor: .center) } }
+            }
+        }
+        .navigationTitle("מה אומרים עכשיו?")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct StyleSection: View {
     @Binding var style: SubtitleStyle
     var body: some View {
@@ -647,6 +697,9 @@ struct StyleSection: View {
             .frame(height: 92)
             .listRowInsets(EdgeInsets())
             LabeledContent("גודל") { Slider(value: $style.size, in: 0.6...2, step: 0.1).frame(width: 190) }
+            LabeledContent("בחלון הצף") {
+                Slider(value: Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), in: 0.7...2.2, step: 0.1).frame(width: 190)
+            }
             LabeledContent("רקע") { Slider(value: $style.back, in: 0...0.9, step: 0.1).frame(width: 190) }
             LabeledContent("גובה") { Slider(value: $style.height, in: 0...0.3, step: 0.02).frame(width: 190) }
             Picker("צבע", selection: $style.color) {

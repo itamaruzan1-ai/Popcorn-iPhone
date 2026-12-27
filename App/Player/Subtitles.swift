@@ -173,6 +173,8 @@ struct SubtitleStyle: Codable, Equatable {
     var color = 0               // of colors
     var back = 0.0              // how dark the box behind the words is
     var height = 0.06           // how far from the bottom, of the screen
+    var pip: Double?            // the size in the floating window, which has a measure of its own
+    static let usualPip = 1.3
     static let colors: [(name: String, hex: String, color: Color)] = [("לבן", "#FFFFFF", .white), ("צהוב", "#FFE14D", Color(red: 1, green: 0.88, blue: 0.3)),
                                                                      ("אפור", "#C8C8C8", Color(white: 0.78)), ("תכלת", "#8FE3FF", Color(red: 0.56, green: 0.89, blue: 1))]
     private static let key = "subtitleStyle"

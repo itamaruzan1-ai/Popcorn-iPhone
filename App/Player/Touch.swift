@@ -101,6 +101,7 @@ struct FingerPad: UIViewRepresentable {
         case drag(from: CGPoint, by: CGPoint, first: Bool)
         case dropped
         case hold(Bool)
+        case slide(CGFloat)                 // while it is held: how far to the side
         case pinch(Bool)                    // apart or together
     }
     let tell: (Move, CGSize) -> Void
@@ -133,11 +134,15 @@ struct FingerPad: UIViewRepresentable {
             return y > 26 && y < bounds.height - 26
         }
 
+        private var heldAt: CGFloat = 0
         @objc private func once() { tell(.tap, bounds.size) }
         @objc private func twice(_ g: UITapGestureRecognizer) { tell(.twice(g.location(in: self).x / max(1, bounds.width)), bounds.size) }
         @objc private func held(_ g: UILongPressGestureRecognizer) {
             switch g.state {
-            case .began: tell(.hold(true), bounds.size)
+            case .began:
+                heldAt = g.location(in: self).x
+                tell(.hold(true), bounds.size)
+            case .changed: tell(.slide(g.location(in: self).x - heldAt), bounds.size)
             case .ended, .cancelled, .failed: tell(.hold(false), bounds.size)
             default: break
             }

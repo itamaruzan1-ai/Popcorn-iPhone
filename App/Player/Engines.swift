@@ -20,6 +20,9 @@ enum EngineEvent: Sendable {
     case paused(Bool)
     case tracks([Track])
     case ended
+    case line(Double)                   // a line inside the video began, in the track that only keeps the time
+    case floating(Bool)
+    case note(String)
     case failed(String)
 }
 
@@ -61,6 +64,8 @@ final class AppleEngine: NSObject, PlayerEngine {
     var view: UIView { surface }
     var tell: ((EngineEvent) -> Void)?
     var floats: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+    /// The window of Apple's player can't take the add-ons' words along, so with them it doesn't open by itself.
+    func alone(_ on: Bool) { pip?.canStartPictureInPictureAutomaticallyFromInline = on }
 
     override init() {
         super.init()
@@ -186,9 +191,12 @@ private final class MPVCore: @unchecked Sendable {
     private var sent = -1.0
     private var loaded = false
     private var sizes = 0
+    private var apart = false                   // the frames go to the floating window
+    private let press: FramePress
 
-    init(_ layer: VideoLayer, tell: @escaping @Sendable (EngineEvent) -> Void) {
+    init(_ layer: VideoLayer, _ press: FramePress, tell: @escaping @Sendable (EngineEvent) -> Void) {
         self.layer = layer
+        self.press = press
         self.tell = tell
         queue.async { self.begin() }
     }
@@ -200,7 +208,7 @@ private final class MPVCore: @unchecked Sendable {
         for (k, v) in [("vo", "gpu-next"), ("gpu-api", "vulkan"), ("gpu-context", "moltenvk"), ("hwdec", "videotoolbox"), ("video-rotate", "no"),
                        ("target-colorspace-hint", "yes"), ("keep-open", "yes"), ("idle", "yes"), ("cache", "yes"), ("demuxer-max-bytes", "120MiB"),
                        ("demuxer-max-back-bytes", "40MiB"), ("network-timeout", "25"), ("audio-fallback-to-null", "yes"), ("sid", "no"),
-                       ("sub-auto", "no"), ("sub-ass-override", "force"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
+                       ("sub-auto", "no"), ("sws-allow-zimg", "no"), ("sws-scaler", "bilinear"), ("secondary-sub-visibility", "no"), ("sub-ass-override", "force"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
             mpv_set_option_string(m, k, v)
         }
         guard mpv_initialize(m) >= 0 else {
@@ -209,7 +217,7 @@ private final class MPVCore: @unchecked Sendable {
         }
         mpv = m
         for (n, f) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("demuxer-cache-time", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
-                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE)] {
+                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE), ("secondary-sub-start", MPV_FORMAT_DOUBLE)] {
             mpv_observe_property(m, 0, n, f)
         }
         mpv_set_wakeup_callback(m, { ctx in
@@ -289,6 +297,7 @@ private final class MPVCore: @unchecked Sendable {
         case "time-pos":
             // It comes with every frame; ten times a second is enough for the words and the bar.
             if let t = number, abs(t - sent) >= 0.1 { sent = t; tell(.time(t)) }
+        case "secondary-sub-start": if let t = number { tell(.line(t)) }
         case "duration": if loaded, let d = number { tell(.ready(length: d)) }
         case "demuxer-cache-time": if let t = number { tell(.buffered(t)) }
         case "pause": if let flag { tell(.paused(flag)) }
@@ -299,19 +308,48 @@ private final class MPVCore: @unchecked Sendable {
         }
     }
 
+    /// The same film, from the same place, through the other output.
+    func frames(_ on: Bool, then: @escaping @Sendable (Bool) -> Void) {
+        queue.async {
+            guard let m = self.mpv, on != self.apart else { return then(false) }
+            if on {
+                var s = FramePress.Shape()
+                if let w = Double(self.text(m, "video-params/dw") ?? ""), let h = Double(self.text(m, "video-params/dh") ?? ""), w > 0, h > 0 {
+                    let k = min(1, 960 / max(w, h))
+                    s.width = max(2, Int(w * k) / 2 * 2)
+                    s.height = max(2, Int(h * k) / 2 * 2)
+                }
+                let light = self.text(m, "video-params/gamma")
+                s.pq = light == "pq"
+                s.hlg = light == "hlg"
+                guard self.press.attach(m, s) else { return then(false) }
+                self.apart = true
+                mpv_set_property_string(m, "panscan", "0")
+                mpv_set_property_string(m, "hwdec", "videotoolbox-copy")
+                mpv_set_property_string(m, "vo", "libmpv")
+                then(s.pq)
+            } else {
+                self.apart = false
+                mpv_set_property_string(m, "hwdec", "videotoolbox")
+                mpv_set_property_string(m, "vo", "gpu-next")
+                then(false)
+            }
+        }
+    }
+
     /// mpv for the iPhone reads the size of the screen only when the shape of the picture changes. After a turn it is given a shape
     /// a hair wider, and then its own again. If that didn't help, the picture is switched off and on.
     func resized(_ width: Int) {
         queue.async {
             self.sizes += 1
             let mine = self.sizes
-            guard self.loaded, let m = self.mpv, let shape = Double(self.text(m, "video-params/aspect") ?? ""), shape > 0 else { return }
+            guard self.loaded, !self.apart, let m = self.mpv, let shape = Double(self.text(m, "video-params/aspect") ?? ""), shape > 0 else { return }
             mpv_set_property_string(m, "video-aspect-override", String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), shape * 1.003))
             self.queue.asyncAfter(deadline: .now() + 0.3) {
                 guard let m = self.mpv else { return }
                 mpv_set_property_string(m, "video-aspect-override", "no")
                 self.queue.asyncAfter(deadline: .now() + 0.5) {
-                    guard mine == self.sizes, let m = self.mpv, let now = Int(self.text(m, "osd-width") ?? ""), now > 0, abs(now - width) > 2 else { return }
+                    guard mine == self.sizes, !self.apart, let m = self.mpv, let now = Int(self.text(m, "osd-width") ?? ""), now > 0, abs(now - width) > 2 else { return }
                     mpv_set_property_string(m, "vid", "no")
                     mpv_set_property_string(m, "vid", "auto")
                 }
@@ -324,6 +362,7 @@ private final class MPVCore: @unchecked Sendable {
         queue.async {
             guard let m = self.mpv else { return }
             self.mpv = nil
+            self.press.detach()
             mpv_set_wakeup_callback(m, nil, nil)
             mpv_terminate_destroy(m)
         }
@@ -334,6 +373,7 @@ private final class MPVCore: @unchecked Sendable {
 final class MPVEngine: PlayerEngine {
     private final class Surface: UIView {
         let video = VideoLayer()
+        var over: CALayer?
         var resized: (CGSize) -> Void = { _ in }
         private var told = CGSize.zero
         override init(frame: CGRect) {
@@ -350,6 +390,7 @@ final class MPVEngine: PlayerEngine {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             video.frame = bounds
+            over?.frame = bounds
             CATransaction.commit()
             let k = video.contentsScale, size = CGSize(width: (bounds.width * k).rounded(), height: (bounds.height * k).rounded())
             guard size.width > 1, size.height > 1, size != told else { return }
@@ -362,12 +403,82 @@ final class MPVEngine: PlayerEngine {
     private var core: MPVCore?
     var view: UIView { surface }
     var tell: ((EngineEvent) -> Void)?
-    var floats: Bool { false }
+    var floats: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+    private let floater = Floater()
+    private var style = SubtitleStyle(), delay = 0.0, filled = false, bright = false
+    private var now = (time: 0.0, length: 0.0, paused: false)
+    private var away = false                    // the window was closed while the app was behind
 
     init() {
-        core = MPVCore(surface.video) { [weak self] e in Task { @MainActor in self?.tell?(e) } }
+        core = MPVCore(surface.video, floater.press) { [weak self] e in Task { @MainActor in self?.heard(e) } }
         surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)) }
+        surface.over = floater.layer
+        surface.layer.addSublayer(floater.layer)
+        floater.state = { [weak self] in self?.now ?? (0, 0, true) }
+        floater.play = { [weak self] on in if on { self?.play() } else { self?.pause() } }
+        floater.jump = { [weak self] s in if let self { seek(max(0, now.time + s)) } }
+        floater.started = { [weak self] in self?.tell?(.floating(true)) }
+        floater.ended = { [weak self] in self?.landed() }
+        floater.failed = { [weak self] in
+            self?.landed()
+            self?.tell?(.note("החלון הצף לא נפתח"))
+        }
     }
+
+    private func heard(_ e: EngineEvent) {
+        switch e {
+        case .time(let t): now.time = t
+        case .ready(let l): now.length = l; floater.refresh()
+        case .paused(let p): now.paused = p; floater.refresh()
+        default: break
+        }
+        tell?(e)
+    }
+
+    func float() {
+        if floater.on { return floater.stop() }
+        floater.begin()
+        core?.frames(true) { [weak self] bright in
+            Task { @MainActor in
+                self?.bright = bright
+                self?.look()
+            }
+        }
+    }
+
+    /// The window closed. The graphics chip may be used again only when the app is in front.
+    private func landed() {
+        tell?(.floating(false))
+        guard UIApplication.shared.applicationState != .background else {
+            away = true
+            pause()
+            return
+        }
+        back()
+    }
+    private func back() {
+        away = false
+        bright = false
+        core?.frames(false) { _ in }
+        look()
+        fill(filled)
+        Task {
+            try? await Task.sleep(nanoseconds: 700_000_000)     // until the page has its picture again
+            if !floater.on { floater.hide() }
+        }
+    }
+
+    /// true: it goes on in its window, and nothing else is to be done.
+    func behind(_ on: Bool) -> Bool {
+        if on { return floater.on }
+        if away { back(); return true }
+        if floater.on { floater.stop(); return true }
+        return false
+    }
+
+    func words(_ s: String) { floater.press.say(s, size: style.pip ?? SubtitleStyle.usualPip) }
+    /// A track inside the video that isn't shown, only listened to.
+    func listen(_ t: Track?) { core?.set("secondary-sid", t?.id ?? "no") }
 
     /// mpv reads and shows this file by itself.
     func add(_ subtitle: URL) { core?.command(["sub-add", subtitle.absoluteString, "select"], later: true) }
@@ -375,21 +486,27 @@ final class MPVEngine: PlayerEngine {
     func load(_ url: URL, headers: [String: String], at: Double) { core?.load(url.absoluteString, headers: headers, at: at) }
     func play() { core?.set("pause", "no") }
     func pause() { core?.set("pause", "yes") }
-    func seek(_ t: Double) { core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }
+    func seek(_ t: Double) { now.time = t; floater.refresh(); core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }
     func speed(_ v: Double) { core?.set("speed", "\(v)") }
     func pick(_ t: Track?, kind: Track.Kind) { core?.set(kind == .audio ? "aid" : "sid", t?.id ?? "no") }
-    func fill(_ on: Bool) { core?.set("panscan", on ? "1.0" : "0.0") }
+    func fill(_ on: Bool) { filled = on; if !floater.on { core?.set("panscan", on ? "1.0" : "0.0") } }
     func subtitles(_ s: SubtitleStyle, delay: Double) {
-        core?.set("sub-scale", String(format: "%.2f", s.size))
-        core?.set("sub-color", SubtitleStyle.colors[min(max(0, s.color), SubtitleStyle.colors.count - 1)].hex)
+        style = s
+        self.delay = delay
+        look()
+    }
+    private func look() {
+        let s = style, small = floater.on
+        core?.set("sub-scale", String(format: "%.2f", small ? s.pip ?? SubtitleStyle.usualPip : s.size))
+        core?.set("sub-color", small && bright ? "#999999" : SubtitleStyle.colors[min(max(0, s.color), SubtitleStyle.colors.count - 1)].hex)
         core?.set("sub-pos", "\(Int(100 - s.height * 100))")
         core?.set("sub-delay", String(format: "%.2f", delay))
     }
-    func float() {}
     /// Nothing may be drawn while the app is behind; the sound goes on if it should.
     func picture(_ on: Bool) { core?.set("vid", on ? "auto" : "no") }
     func stop() {
         tell = nil
+        if floater.on { floater.stop() }
         core?.quit()
         core = nil
     }
