@@ -15,6 +15,7 @@ struct Track: Identifiable, Equatable, Sendable {
 enum EngineEvent: Sendable {
     case ready(length: Double)
     case time(Double)
+    case slow(Double)               // it ran out of film; how fast it was coming, bytes a second
     case buffered(Double)
     case waiting(Bool)
     case paused(Bool)
@@ -191,6 +192,7 @@ private final class MPVCore: @unchecked Sendable {
     private var sent = -1.0
     private var loaded = false
     private var sizes = 0
+    private var mended = false
     private var apart = false                   // the frames go to the floating window
     private let press: FramePress
 
@@ -206,7 +208,7 @@ private final class MPVCore: @unchecked Sendable {
         var wid = Int64(Int(bitPattern: Unmanaged.passUnretained(layer).toOpaque()))
         mpv_set_option(m, "wid", MPV_FORMAT_INT64, &wid)
         for (k, v) in [("vo", "gpu-next"), ("gpu-api", "vulkan"), ("gpu-context", "moltenvk"), ("hwdec", "videotoolbox"), ("video-rotate", "no"),
-                       ("target-colorspace-hint", "yes"), ("keep-open", "yes"), ("idle", "yes"), ("cache", "yes"), ("demuxer-max-bytes", "120MiB"),
+                       ("target-colorspace-hint", "yes"), ("keep-open", "yes"), ("idle", "yes"), ("cache", "yes"), ("cache-pause-wait", "4"), ("demuxer-max-bytes", "200MiB"),
                        ("demuxer-max-back-bytes", "40MiB"), ("network-timeout", "25"), ("audio-fallback-to-null", "yes"), ("sid", "no"),
                        ("sub-auto", "no"), ("sws-allow-zimg", "no"), ("sws-scaler", "bilinear"), ("secondary-sub-visibility", "no"), ("sub-ass-override", "force"), ("sub-ass-style-overrides", "Encoding=-1"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
             mpv_set_option_string(m, k, v)
@@ -241,7 +243,7 @@ private final class MPVCore: @unchecked Sendable {
     func set(_ name: String, _ value: String) { queue.async { if let m = self.mpv { mpv_set_property_string(m, name, value) } } }
 
     func load(_ url: String, headers: [String: String], at: Double) {
-        queue.async { self.loaded = false; self.sent = -1 }
+        queue.async { self.loaded = false; self.sent = -1; self.plain() }
         command(["change-list", "http-header-fields", "clr", ""])
         for (k, v) in headers {
             let clean = "\(k): \(v)".replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
@@ -273,6 +275,7 @@ private final class MPVCore: @unchecked Sendable {
             switch e.event_id {
             case MPV_EVENT_FILE_LOADED:
                 loaded = true
+                mend()
                 tell(.ready(length: Double(text(m, "duration") ?? "") ?? 0))
                 tell(.tracks(tracks(m)))
             case MPV_EVENT_END_FILE:
@@ -301,31 +304,54 @@ private final class MPVCore: @unchecked Sendable {
         case "duration": if loaded, let d = number { tell(.ready(length: d)) }
         case "demuxer-cache-time": if let t = number { tell(.buffered(t)) }
         case "pause": if let flag { tell(.paused(flag)) }
-        case "paused-for-cache", "seeking": if let flag { tell(.waiting(flag)) }
+        case "paused-for-cache", "seeking":
+            if let flag { tell(.waiting(flag)) }
+            if flag == true, name == "paused-for-cache" { tell(.slow(Double(text(m, "cache-speed") ?? "") ?? 0)) }
         case "eof-reached": if flag == true { tell(.ended) }
         case "track-list": if loaded { tell(.tracks(tracks(m))) }
         default: break
         }
     }
 
-    /// The same film, from the same place, through the other output.
-    /// Dolby Vision keeps its colors in a way only the graphics chip's side of mpv understands; made by the processor they come out
-    /// green and purple. Profile 5 goes through a table (tools/dolby.py) into ordinary colors. The others have a usual picture underneath.
     private func plainColors(_ m: OpaquePointer, _ s: inout FramePress.Shape) -> String? {
-        guard text(m, "video-params/colormatrix") == "dolbyvision" else { return nil }
-        let table = Bundle.main.bundlePath + "/Tables/dolby.cube"
-        guard text(m, "current-tracks/video/dolby-vision-profile") == "5", FileManager.default.fileExists(atPath: table) else {
-            return "format=dolbyvision=no:colormatrix=bt.2020-ncl"
-        }
-        s.pq = false
-        s.hlg = false
-        let same = "in_color_matrix=bt2020:in_range=pc:out_range=pc", squeeze = { (k: String) in "(val-32768)*\(k)+32768" }
-        let steps = ["scale=\(s.width):\(s.height):flags=bilinear:out_color_matrix=bt2020:\(same)", "format=yuv444p16",
-                     "lutyuv=y=\(squeeze("0.6")):u=\(squeeze("0.2")):v=\(squeeze("0.2"))", "scale=\(same)", "format=gbrp16",
-                     "lut3d=file=\(table):interp=tetrahedral", "format=gbrp"]
-        return "lavfi=[\(steps.joined(separator: ","))],format=dolbyvision=no:gamma=bt.1886:primaries=bt.709"
+        let profile = text(m, "current-tracks/video/dolby-vision-profile")
+        let f = DolbyColors.small(profile: profile, matrix: text(m, "video-params/colormatrix"), width: s.width, height: s.height)
+        if profile == "5", f != nil { s.pq = false; s.hlg = false }
+        return f
     }
 
+    /// Some files say they are Dolby Vision of profile 5, but the instructions that go with every picture are missing. Then nobody turns
+    /// the colors back, and the whole film is green and purple. The table does it, in the graphics chip.
+    private func mend(_ tries: Int = 8) {
+        queue.asyncAfter(deadline: .now() + 0.25) {
+            guard let m = self.mpv, self.loaded, !self.apart, !self.mended, self.text(m, "current-tracks/video/dolby-vision-profile") == "5" else { return }
+            guard let matrix = self.text(m, "video-params/colormatrix") else { if tries > 0 { self.mend(tries - 1) }; return }
+            guard matrix != "dolbyvision" else { return }
+            self.mended = true
+            mpv_set_property_string(m, "image-lut-type", "conversion")
+            mpv_set_property_string(m, "image-lut", Bundle.main.bundlePath + "/Tables/dolby-full.cube")
+            mpv_set_property_string(m, "vf", "format=gamma=pq:primaries=bt.2020")
+        }
+    }
+    private func plain() {
+        guard let m = mpv else { return }
+        mended = false
+        mpv_set_property_string(m, "vf", "")
+        mpv_set_property_string(m, "image-lut", "")
+    }
+
+    /// Back in front of the owner. The picture may still have the shape of the screen from before, and while the film is paused nothing draws it again.
+    func comeBack(_ width: Int) {
+        queue.asyncAfter(deadline: .now() + 0.35) {
+            self.resized(width)
+            self.queue.asyncAfter(deadline: .now() + 0.5) {
+                guard let m = self.mpv, self.text(m, "pause") == "yes" else { return }
+                self.command(["seek", "0", "relative+exact"])
+            }
+        }
+    }
+
+    /// The same film, from the same place, through the other output.
     func frames(_ on: Bool, then: @escaping @Sendable (Bool) -> Void) {
         queue.async {
             guard let m = self.mpv, on != self.apart else { return then(false) }
@@ -349,9 +375,10 @@ private final class MPVCore: @unchecked Sendable {
                 then(s.pq)
             } else {
                 self.apart = false
-                mpv_set_property_string(m, "vf", "")
+                self.plain()
                 mpv_set_property_string(m, "hwdec", "videotoolbox")
                 mpv_set_property_string(m, "vo", "gpu-next")
+                self.mend()
                 then(false)
             }
         }
@@ -499,6 +526,7 @@ final class MPVEngine: PlayerEngine {
         core?.frames(false) { _ in }
         look()
         fill(filled)
+        core?.comeBack(Int(surface.video.drawableSize.width))
         Task {
             try? await Task.sleep(nanoseconds: 700_000_000)     // until the page has its picture again
             if !floater.on && !floater.ready { floater.hide() }
@@ -543,10 +571,12 @@ final class MPVEngine: PlayerEngine {
         core?.set("sub-scale", String(format: "%.2f", small ? s.pip ?? SubtitleStyle.usualPip : s.size))
         core?.set("sub-color", small && bright ? "#999999" : SubtitleStyle.colors[min(max(0, s.color), SubtitleStyle.colors.count - 1)].hex)
         core?.set("sub-pos", "\(Int(100 - s.height * 100))")
+        core?.set("sub-bold", s.bold == true ? "yes" : "no")
+        core?.set("sub-outline-size", String(format: "%.2f", 1.65 * (s.outline ?? 1)))
         core?.set("sub-delay", String(format: "%.2f", delay))
     }
     /// Nothing may be drawn while the app is behind; the sound goes on if it should.
-    func picture(_ on: Bool) { core?.set("vid", on ? "auto" : "no") }
+    func picture(_ on: Bool) { core?.set("vid", on ? "auto" : "no"); if on { core?.comeBack(Int(surface.video.drawableSize.width)) } }
     func stop() {
         tell = nil
         if floater.on { floater.stop() }

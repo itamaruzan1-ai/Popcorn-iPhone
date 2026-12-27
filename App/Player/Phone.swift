@@ -51,14 +51,3 @@ struct VolumeKnob: UIViewRepresentable {
     }
     func updateUIView(_ v: MPVolumeView, context: Context) {}
 }
-
-struct AirPlayKey: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let v = AVRoutePickerView()
-        v.prioritizesVideoDevices = true
-        v.tintColor = .white
-        v.activeTintColor = UIColor(red: 1, green: 0.776, blue: 0.294, alpha: 1)
-        return v
-    }
-    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
-}

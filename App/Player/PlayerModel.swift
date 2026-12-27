@@ -69,9 +69,18 @@ final class PlayerModel: ObservableObject {
         }
     }
     let clock = PlayerClock()
+    let glimpse = Glimpse()
+    enum Fitting: Equatable { case idle, working, done(Double), none(String) }
+    @Published private(set) var fitting = Fitting.idle
+    @Published private(set) var seasons: [Int] = []
 
     private var ids: [String] = []
     private var cues: [Cue] = []
+    private var plainCues: [Cue] = []           // as they are in the file
+    private var timeline: (id: String, lines: [Timeline.Reference])?
+    private var fitter: Task<Void, Never>?
+    private var stalls: [Date] = []
+    private static var heavy: (rate: Double, at: Date)?         // bytes a second that the network couldn't carry
     private var failed = Set<String>()
     private var apart = Set<String>()           // sources that Apple's player refused
     private var group: String?                  // the release that played last
@@ -199,6 +208,7 @@ final class PlayerModel: ObservableObject {
         if minutes == nil { minutes = d["runtime"] as? Int ?? (d["episode_run_time"] as? [Int])?.first }
         if minutes ?? 0 < 1 { minutes = nil }
         original = Language.plain(d["original_language"] as? String ?? "")
+        if isTV { seasons = Episodes.seasons(in: d) }
     }
 
     /// A few seconds that say "the file is still being downloaded" come in place of the film. No film is that short.
@@ -221,11 +231,37 @@ final class PlayerModel: ObservableObject {
         func dubbed(_ s: Source) -> Bool {
             Prefs.original && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
         }
-        for pool in [left.filter { !$0.facts.slow && !dubbed($0) }, left.filter { !dubbed($0) }, left] {
+        let good = left.filter { !$0.facts.slow && !dubbed($0) }
+        for pool in [good.filter { !tooHeavy($0) }, good, left.filter { !dubbed($0) }, left] {
             if let group, let s = pool.first(where: { $0.group == group }) { return s }
             if let s = pool.first(where: { $0.facts.lines <= most }) ?? pool.first { return s }
         }
         return nil
+    }
+
+    private func rate(_ s: Source) -> Double? {
+        let seconds = length > 0 && s == source ? length : Double(minutes ?? 0) * 60
+        return s.size.flatMap { seconds > 0 ? Double($0) / seconds : nil }
+    }
+    /// For a while after a source kept stopping, others as large are not the first choice.
+    private func tooHeavy(_ s: Source) -> Bool {
+        guard let h = Self.heavy, Date().timeIntervalSince(h.at) < 1200, let r = rate(s) else { return false }
+        return r > h.rate * 0.7
+    }
+
+    /// The film stopped to load. Three times in two minutes means that this source is more than the network can carry.
+    private func ranOut(_ speed: Double) {
+        guard stage == .on, Date().timeIntervalSince(begun) > 8, Date().timeIntervalSince(goalSet) > 6, let s = source else { return }
+        stalls = (stalls + [Date()]).filter { Date().timeIntervalSince($0) < 120 }
+        guard stalls.count >= 3 else { return }
+        stalls = []
+        let now = rate(s) ?? 0, most = speed > 50_000 ? min(now * 0.7, speed * 0.85) : now * 0.6
+        guard now > 0 else { return say("הרשת איטית למקור הזה") }
+        Self.heavy = (now, Date())
+        let lighter = sources.filter { !failed.contains($0.id) && !$0.facts.slow && $0 != s && (rate($0) ?? .infinity) < now * 0.75 }
+        guard let n = lighter.first(where: { (rate($0) ?? .infinity) <= most }) ?? lighter.min(by: { (rate($0) ?? 0) < (rate($1) ?? 0) }) else { return say("הרשת איטית למקור הזה, ואין קל יותר") }
+        say("הרשת איטית למקור הזה, עובר לקל יותר")
+        play(n, from: clock.time)
     }
 
     // MARK: playing
@@ -240,6 +276,9 @@ final class PlayerModel: ObservableObject {
         begunAt = at
         begun = Date()
         asked = false
+        stalls = []
+        fitter?.cancel()
+        fitting = .idle
         length = 0
         source = s
         stage = .starting
@@ -359,6 +398,7 @@ final class PlayerModel: ObservableObject {
             if floatSoon { floatSoon = false; engine?.float() }
         case .time(let t): if stage != .starting || Date().timeIntervalSince(begun) > 0.4 { moved(t) }
         case .buffered(let t): clock.buffered = t
+        case .slow(let v): ranOut(v)
         case .waiting(let on):
             guard waiting != on else { return }
             waiting = on
@@ -478,6 +518,7 @@ final class PlayerModel: ObservableObject {
         m.listen(Prefs.sync && picked != nil ? tracks.first { $0.kind == .subtitle && !$0.on } : nil)
     }
     private func heardLine(_ t: Double) {
+        if case .done = fitting { return }         // the whole file is in place already
         guard Prefs.sync, !byHand, picked != nil, !cues.isEmpty, !lines.contains(where: { abs($0 - t) < 0.05 }) else { return }
         lines = (lines + [t]).suffix(16)
         guard let d = Sync.delay(lines, cues) else { return }
@@ -487,6 +528,41 @@ final class PlayerModel: ObservableObject {
         }
         synced = true
     }
+
+    /// The times of the whole file, by the subtitles inside the video. `asked`: by the owner, who also wants to know how it ended.
+    func fit(asked: Bool = false) {
+        guard let s = source, picked != nil, !plainCues.isEmpty else { return }
+        fitter?.cancel()
+        fitting = .working
+        let file = plainCues
+        fitter = Task {
+            if timeline?.id != s.id { timeline = (s.id, await Timeline.load(s.url, headers: s.headers)) }
+            guard !Task.isCancelled, source == s, let lines = timeline?.lines else { return }
+            guard !lines.isEmpty else {
+                timeline = nil
+                fitting = .none("בסרטון הזה אין רשימת זמנים. הסנכרון ימשיך לפי מה שנשמע, תוך כדי צפייה.")
+                return
+            }
+            let f = await Task.detached { Sync.fit(file, to: lines) }.value
+            guard !Task.isCancelled, source == s, plainCues == file else { return }
+            guard let f else {
+                fitting = .none("הכתוביות האלה לא מתאימות לגרסה הזאת של הסרט. כדאי לנסות אחרות מהרשימה.")
+                return
+            }
+            guard asked || !byHand else { return fitting = .idle }
+            byHand = false
+            delay = 0
+            cues = f.cues
+            synced = true
+            fitting = .done(f.shift)
+            (engine as? MPVEngine)?.listen(nil)
+            if asked || abs(f.shift) > 0.25 { say("הכתוביות סונכרנו") }
+        }
+    }
+
+    /// The small pictures over the bar. Not while the film itself hardly comes through.
+    func peekReady() { if stage == .on, stalls.isEmpty, !NetState.shared.mobile, Date().timeIntervalSince(begun) > 10, let s = source { glimpse.open(s) } }
+    func peek(_ at: Double) { if let s = source { glimpse.open(s); glimpse.look(at) } }
 
     func float() {
         // Apple's window has no place for the add-ons' words, mpv's has.
@@ -501,6 +577,9 @@ final class PlayerModel: ObservableObject {
     private func own(_ s: OuterSubtitle?) {
         picked = s
         cues = []
+        plainCues = []
+        fitter?.cancel()
+        fitting = .idle
         clock.words = ""
         lines = []
         (engine as? MPVEngine)?.words("")
@@ -511,7 +590,12 @@ final class PlayerModel: ObservableObject {
             let r = await SubtitleFile.load(s.url)
             guard picked == s else { return }
             cues = r.cues
-            guard let trouble = r.trouble else { wordsHere += 1; return }
+            plainCues = r.cues
+            guard let trouble = r.trouble else {
+                wordsHere += 1
+                if Prefs.sync { fit() }
+                return
+            }
             broken[s.id] = trouble
             picked = nil
             // Another file in the same language, a few times.
@@ -632,6 +716,8 @@ final class PlayerModel: ObservableObject {
         work?.cancel()
         guardian?.cancel()
         words?.cancel()
+        fitter?.cancel()
+        glimpse.close()
         engine?.stop()
         engine = nil
         listeners.forEach(NotificationCenter.default.removeObserver)

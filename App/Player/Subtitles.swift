@@ -243,6 +243,8 @@ struct SubtitleStyle: Codable, Equatable {
     var back = 0.0              // how dark the box behind the words is
     var height = 0.06           // how far from the bottom, of the screen
     var pip: Double?            // the size in the floating window, which has a measure of its own
+    var bold: Bool?
+    var outline: Double?        // 0 ... 2, how strong the dark edge is
     static let usualPip = 1.3
     static let colors: [(name: String, hex: String, color: Color)] = [("לבן", "#FFFFFF", .white), ("צהוב", "#FFE14D", Color(red: 1, green: 0.88, blue: 0.3)),
                                                                      ("אפור", "#C8C8C8", Color(white: 0.78)), ("תכלת", "#8FE3FF", Color(red: 0.56, green: 0.89, blue: 1))]
@@ -257,16 +259,17 @@ struct SubtitleText: View {
     let text: String
     let style: SubtitleStyle
     let screen: CGSize
+    private var edge: Double { style.outline ?? 1 }
 
     var body: some View {
         if !text.isEmpty {
             // A line with Hebrew in it runs from right to left, also when it opens with a name in English.
             Text(text.split(separator: "\n").map { (SubtitleFile.rightToLeft(String($0)) ? "\u{2067}" : "\u{2068}") + $0 + "\u{2069}" }.joined(separator: "\n"))
-                .font(.system(size: max(15, min(screen.width, screen.height) * 0.056) * style.size, weight: .semibold))
+                .font(.system(size: max(15, min(screen.width, screen.height) * 0.056) * style.size, weight: style.bold == true ? .heavy : .semibold))
                 .foregroundStyle(SubtitleStyle.colors[min(max(0, style.color), SubtitleStyle.colors.count - 1)].color)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
-                .shadow(color: .black, radius: 1).shadow(color: .black, radius: 1).shadow(color: .black.opacity(0.7), radius: 4, y: 1)
+                .shadow(color: .black.opacity(min(1, edge)), radius: edge).shadow(color: .black.opacity(min(1, edge)), radius: edge).shadow(color: .black.opacity(0.7 * min(1, edge)), radius: 4 * edge, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))

@@ -20,8 +20,9 @@ final class Handoff: ObservableObject {
     }
 
     /// The remote starts it on the TV, the very episode too.
-    func toTV(_ m: MediaMatch, episode: Episode? = nil) {
-        guard let id = m.tmdb else { return }
+    /// `at`: from which moment, in seconds. `done` is told whether the remote opened.
+    func toTV(_ m: MediaMatch, episode: Episode? = nil, at: Double = 0, done: ((Bool) -> Void)? = nil) {
+        guard let id = m.tmdb else { done?(false); return }
         var c = URLComponents()
         c.scheme = "tvremote"
         c.host = "play"
@@ -33,17 +34,19 @@ final class Handoff: ObservableObject {
             q.append(.init(name: "s", value: String(e.season)))
             q.append(.init(name: "e", value: String(e.number)))
         }
+        if at > 20 { q.append(.init(name: "at", value: String(Int(at)))) }
         c.queryItems = q
         guard let url = c.url else { return }
-        go(url, m, episode, .init(title: "השלט לא נפתח", text: "ההפעלה בטלוויזיה עוברת דרך האפליקציה \"שלט\", בגרסה האחרונה שלה."))
+        go(url, m, episode, .init(title: "השלט לא נפתח", text: "ההפעלה בטלוויזיה עוברת דרך האפליקציה \"שלט\", בגרסה האחרונה שלה."), done)
     }
 
-    private func go(_ url: URL, _ m: MediaMatch, _ e: Episode?, _ trouble: Problem) {
+    private func go(_ url: URL, _ m: MediaMatch, _ e: Episode?, _ trouble: Problem, _ done: ((Bool) -> Void)? = nil) {
         Haptics.strong()
         UIApplication.shared.open(url, options: [:]) { ok in
             Task { @MainActor in
+                done?(ok)
                 guard ok else {
-                    self.problem = trouble
+                    if done == nil { self.problem = trouble }
                     return
                 }
                 if let e, let id = m.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }

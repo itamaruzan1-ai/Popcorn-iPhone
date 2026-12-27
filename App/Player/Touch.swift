@@ -71,26 +71,40 @@ struct MenuKey: UIViewRepresentable {
     }
 }
 
-/// The bar of time: a finger anywhere on it takes hold at once.
+/// The bar of time. A tap goes to a place; a finger that moves drags the time along, and the further it is above the bar, the finer.
 struct ScrubPad: UIViewRepresentable {
-    let moved: (Double) -> Void             // 0 to 1
-    let left: (Bool) -> Void                // true: let go; false: the phone took the touch away
+    enum Move { case began, tapped(Double), moved(across: CGFloat, above: CGFloat, width: CGFloat), left(Bool) }
+    let tell: (Move) -> Void
 
     final class Control: UIControl {
-        var moved: (Double) -> Void = { _ in }
-        var left: (Bool) -> Void = { _ in }
-        private func tell(_ t: UITouch) { moved(min(1, max(0, t.location(in: self).x / max(1, bounds.width)))) }
-        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool { tell(touch); return true }
-        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool { tell(touch); return true }
-        override func endTracking(_ touch: UITouch?, with event: UIEvent?) { left(true) }
-        override func cancelTracking(with event: UIEvent?) { left(false) }
+        var tell: (Move) -> Void = { _ in }
+        private var last: CGFloat = 0, first: CGFloat = 0, dragging = false
+        override func point(inside p: CGPoint, with event: UIEvent?) -> Bool { bounds.insetBy(dx: -8, dy: -8).contains(p) }
+        override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            first = touch.location(in: self).x
+            last = first
+            dragging = false
+            tell(.began)
+            return true
+        }
+        override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+            let p = touch.location(in: self)
+            if !dragging {
+                guard abs(p.x - first) > 4 else { return true }
+                dragging = true
+            }
+            tell(.moved(across: p.x - last, above: max(0, -p.y), width: max(1, bounds.width)))
+            last = p.x
+            return true
+        }
+        override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+            if !dragging, let x = touch?.location(in: self).x { tell(.tapped(min(1, max(0, x / max(1, bounds.width))))) } else { tell(.left(true)) }
+        }
+        override func cancelTracking(with event: UIEvent?) { tell(.left(false)) }
     }
 
     func makeUIView(context: Context) -> Control { Control() }
-    func updateUIView(_ c: Control, context: Context) {
-        c.moved = moved
-        c.left = left
-    }
+    func updateUIView(_ c: Control, context: Context) { c.tell = tell }
 }
 
 /// What the fingers do on the picture itself.
@@ -101,7 +115,7 @@ struct FingerPad: UIViewRepresentable {
         case drag(from: CGPoint, by: CGPoint, first: Bool)
         case dropped
         case hold(Bool)
-        case slide(CGFloat)                 // while it is held: how far to the side
+        case slide(CGPoint)                 // while it is held: how far it went
         case pinch(Bool)                    // apart or together
     }
     let tell: (Move, CGSize) -> Void
@@ -134,15 +148,15 @@ struct FingerPad: UIViewRepresentable {
             return y > 26 && y < bounds.height - 26
         }
 
-        private var heldAt: CGFloat = 0
+        private var heldAt = CGPoint.zero
         @objc private func once() { tell(.tap, bounds.size) }
         @objc private func twice(_ g: UITapGestureRecognizer) { tell(.twice(g.location(in: self).x / max(1, bounds.width)), bounds.size) }
         @objc private func held(_ g: UILongPressGestureRecognizer) {
             switch g.state {
             case .began:
-                heldAt = g.location(in: self).x
+                heldAt = g.location(in: self)
                 tell(.hold(true), bounds.size)
-            case .changed: tell(.slide(g.location(in: self).x - heldAt), bounds.size)
+            case .changed: tell(.slide(CGPoint(x: g.location(in: self).x - heldAt.x, y: g.location(in: self).y - heldAt.y)), bounds.size)
             case .ended, .cancelled, .failed: tell(.hold(false), bounds.size)
             default: break
             }
