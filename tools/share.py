@@ -56,4 +56,7 @@ C+=cut(get('UI/RemoteView.swift'),'struct TileStyle: ButtonStyle','extension Not
 C+=cut(get('UI/ActionCard.swift'),'struct CardButton: View {','/// Question with "yes"').rstrip()+'\n\n'
 C+=cut(m,'extension View {\n    /// iOS 26 blurs','/// A movie or series before playing it').rstrip()+'\n'
 put('Components.swift',C)
-for f in glob.glob(R+'Resources/*.mp4'): shutil.copy(f,O+'Resources/')
+L=get('UI/LaunchShow.swift')
+put('PopcornShow.swift',('import SwiftUI\nimport UIKit\n\n'+cut(L,'/// The poster as a picture, so','/// Popcorn bursts out')+cut(L,'/// One plane of the popcorn world','/// One small burst')+cut(L,'/// The four popped kernels','private extension String')).replace('\nprivate ','\n').rstrip()+'\n')
+put('PopcornWorld.swift',get('UI/PopcornWorld.swift'))
+for f in glob.glob(R+'Resources/kernel*.png')+glob.glob(R+'Resources/*.mp4'): shutil.copy(f,O+'Resources/')

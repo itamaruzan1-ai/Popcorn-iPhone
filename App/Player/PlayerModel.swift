@@ -12,6 +12,7 @@ enum Prefs {
     static var jump: Double { Double(d.object(forKey: "jump") as? Int ?? 10) }
     static var next: Bool { d.object(forKey: "autoNext") as? Bool ?? true }
     static var sync: Bool { d.object(forKey: "autoSync") as? Bool ?? true }
+    static var original: Bool { d.object(forKey: "originalSound") as? Bool ?? true }
     static var behind: Bool { d.object(forKey: "playBehind") as? Bool ?? false }
 }
 
@@ -41,6 +42,7 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var sources: [Source] = []
     @Published private(set) var pending = 0                     // add-ons that haven't answered yet
     @Published private(set) var remark: String?                 // a passing word: "עובר למקור הבא"
+    @Published private(set) var tried = 0                       // how many sources were started this time
     @Published private(set) var source: Source?
     @Published private(set) var engine: (any PlayerEngine)?
     @Published private(set) var length = 0.0
@@ -70,11 +72,20 @@ final class PlayerModel: ObservableObject {
     private var failed = Set<String>()
     private var apart = Set<String>()           // sources that Apple's player refused
     private var group: String?                  // the release that played last
+    private var original = ""                   // the language the film was made in
+    private var minutes: Int?                   // how long it should be
+    private var notices = 0                     // sources that gave a short clip with a message
+    private var foreign: Source?                // plays, but only dubbed; for when there is nothing better
+    private var ownChoice = false               // this source was chosen by hand
+    private var soundSet = false
+    private var begunAt = 0.0
+    private var begun = Date()
     private var work: Task<Void, Never>?
     private var guardian: Task<Void, Never>?
     private var words: Task<Void, Never>?
     private var chosenWords = false             // by hand: nothing is chosen instead
     @Published private(set) var broken: [String: String] = [:]      // files of words that didn't open, and why
+    private var lastNotice = -1.0
     private var goal: Double?                   // where a seek is on its way to
     private var goalSet = Date()
     private var lines: [Double] = []            // when lines inside the video began
@@ -103,6 +114,9 @@ final class PlayerModel: ObservableObject {
         stage = .looking
         sources = []
         failed = []
+        tried = 0
+        notices = 0
+        foreign = nil
         outer = []
         picked = nil
         cues = []
@@ -120,7 +134,10 @@ final class PlayerModel: ObservableObject {
                 return
             }
             if isTV && episode == nil { episode = await start() }
-            guard let imdb = await number() else {
+            async let facts: Void = about()
+            let known = await number()
+            await facts
+            guard let imdb = known else {
                 if !Task.isCancelled { stage = .trouble("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.") }
                 return
             }
@@ -170,6 +187,21 @@ final class PlayerModel: ObservableObject {
         return nil
     }
 
+    /// The language it was made in and its length: by these a dubbed source, or one that isn't the film at all, gives itself away.
+    private func about() async {
+        minutes = episode?.minutes
+        original = ""
+        guard let id = match.tmdb, let d = await TMDB.get("/\(isTV ? "tv" : "movie")/\(id)") else { return }
+        if minutes == nil { minutes = d["runtime"] as? Int ?? (d["episode_run_time"] as? [Int])?.first }
+        if minutes ?? 0 < 1 { minutes = nil }
+        original = Language.plain(d["original_language"] as? String ?? "")
+    }
+
+    /// A few seconds that say "the file is still being downloaded" come in place of the film. No film is that short.
+    private func isNotice(_ l: Double) -> Bool {
+        l > 0 && l < (minutes.map { min(600, Double($0) * 60 * 0.35) } ?? (isTV ? 120 : 600))
+    }
+
     private func after(_ e: Episode) async -> Episode? {
         guard let id = match.tmdb else { return nil }
         if let n = await Episodes.load(show: id, season: e.season)?.first(where: { $0.number == e.number + 1 }) { return n.aired ? n : nil }
@@ -180,16 +212,29 @@ final class PlayerModel: ObservableObject {
     /// The add-ons already put their lists in order. From them: the same release as the last episode, else the first that isn't too large for this network.
     private func best() -> Source? {
         let left = sources.filter { !failed.contains($0.id) }
-        if let group, let s = left.first(where: { $0.group == group }) { return s }
         let most = NetState.shared.mobile ? min(Prefs.most, Prefs.mostMobile) : Prefs.most
-        return left.first { $0.facts.lines <= most } ?? left.first
+        // What its own text says is dubbed, or still on its way to the server, waits for last.
+        func dubbed(_ s: Source) -> Bool {
+            Prefs.original && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
+        }
+        for pool in [left.filter { !$0.facts.slow && !dubbed($0) }, left.filter { !dubbed($0) }, left] {
+            if let group, let s = pool.first(where: { $0.group == group }) { return s }
+            if let s = pool.first(where: { $0.facts.lines <= most }) ?? pool.first { return s }
+        }
+        return nil
     }
 
     // MARK: playing
 
-    func play(_ s: Source, from: Double? = nil) {
+    func play(_ s: Source, from: Double? = nil, chosen: Bool = false) {
+        if source != s || stage == .on { tried += 1 }
+        ownChoice = chosen || (ownChoice && source == s)
+        soundSet = false
         let at = from ?? (stage == .on || stage == .starting ? clock.time : Watched.shared.spot(match, episode))
         let apple = s.isApple && !apart.contains(s.id)
+        begunAt = at
+        begun = Date()
+        length = 0
         source = s
         stage = .starting
         waiting = true
@@ -205,6 +250,7 @@ final class PlayerModel: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         UIApplication.shared.isIdleTimerDisabled = true
         engine?.tell = { [weak self] e in self?.heard(e) }
+        (engine as? MPVEngine)?.prefer(Prefs.original ? original : "")
         engine?.load(s.url, headers: s.headers, at: at)
         engine?.speed(rate)
         engine?.fill(filled)
@@ -238,14 +284,50 @@ final class PlayerModel: ObservableObject {
             apart.insert(s.id)
             return play(s, from: at)
         }
+        leave(s, at: at, saying: "המקור לא מגיב, עובר לבא")
+    }
+
+    /// On to the next source. Messages come at once, so more of those may be passed over.
+    private func leave(_ s: Source, at: Double, saying: String) {
+        guardian?.cancel()
         failed.insert(s.id)
-        if failed.count < 6, let n = best() {
-            say("המקור לא מגיב, עובר לבא")
+        if failed.count - notices < 6, notices < 12, let n = best() {
+            say(saying)
             play(n, from: at)
+        } else if let f = foreign {
+            foreign = nil
+            say("לא נמצא מקור עם השמע המקורי")
+            play(f, from: at, chosen: true)
         } else {
             engine?.stop()
             engine = nil
-            stage = .trouble("אף מקור לא עבד. אפשר לבחור אחר מהרשימה.")
+            stage = .trouble(notices > 0 && notices == failed.count ? "המקורות עוד יורדים לשרת. כדאי לנסות שוב בעוד כמה דקות, או לבחור אחר מהרשימה."
+                             : "אף מקור לא עבד. אפשר לבחור אחר מהרשימה.")
+        }
+    }
+
+    /// Only a message came. Apple's player and mpv would both show it, so there is no second try.
+    private func passNotice() {
+        guard let s = source, !failed.contains(s.id) else { return }
+        notices += 1
+        leave(s, at: begunAt, saying: "המקור לא מוכן, עובר לבא")
+    }
+
+    // MARK: the sound
+
+    /// The film speaks its own language. A source that has only another one is left, unless the owner chose it.
+    private func hearOriginal() {
+        guard Prefs.original, !original.isEmpty, !soundSet else { return }
+        let all = tracks.filter { $0.kind == .audio }
+        guard !all.isEmpty else { return }
+        soundSet = true
+        func extra(_ t: Track) -> Bool { t.name.range(of: "comment|descri|director|isolated", options: [.regularExpression, .caseInsensitive]) != nil }
+        let mine = all.filter { Language.plain($0.language) == original }, unknown = all.filter { ["", "und", "mul", "mis", "zxx", "qaa"].contains($0.language) }
+        if let t = mine.first(where: { $0.on && !extra($0) }) ?? mine.first(where: { !extra($0) }) ?? mine.first ?? unknown.first(where: \.on) ?? unknown.first {
+            if !t.on { engine?.pick(t, kind: .audio); mark(t.id, .audio) }
+        } else if !ownChoice, let s = source {
+            if foreign == nil { foreign = s }
+            leave(s, at: max(begunAt, clock.time), saying: "אין במקור הזה שמע מקורי, עובר לבא")
         }
     }
 
@@ -260,12 +342,15 @@ final class PlayerModel: ObservableObject {
     private func heard(_ e: EngineEvent) {
         switch e {
         case .ready(let l):
+            // What is left of the source before, on its way when this one began.
+            if Date().timeIntervalSince(begun) < 0.15, l == lastNotice { return }
+            if isNotice(l) { lastNotice = l; return passNotice() }
             if l > 0 { length = l }
-            if stage == .starting { stage = .on }
+            if stage == .starting && l > 0 { stage = .on }
             guardian?.cancel()
             tellPhone()
             if floatSoon { floatSoon = false; engine?.float() }
-        case .time(let t): moved(t)
+        case .time(let t): if stage != .starting || Date().timeIntervalSince(begun) > 0.4 { moved(t) }
         case .buffered(let t): clock.buffered = t
         case .waiting(let on):
             guard waiting != on else { return }
@@ -280,6 +365,7 @@ final class PlayerModel: ObservableObject {
             let new = tracks.isEmpty && !l.isEmpty
             tracks = l
             if new { choose(); listen() }
+            hearOriginal()
         case .line(let t): heardLine(t)
         case .floating(let on): floating = on
         case .note(let s): say(s)
@@ -290,7 +376,11 @@ final class PlayerModel: ObservableObject {
 
     private func moved(_ t: Double) {
         if let g = goal { if abs(t - g) > 3 && Date().timeIntervalSince(goalSet) < 4 { return }; goal = nil }        // still telling about the old place
-        if stage == .starting { stage = .on; guardian?.cancel() }
+        if stage == .starting {
+            guard length > 0 || t > begunAt + 1 else { return }       // until its length is known it may be only a message
+            stage = .on
+            guardian?.cancel()
+        }
         clock.time = t
         if picked != nil {
             let now = SubtitleFile.at(t - delay, in: cues)
@@ -308,7 +398,10 @@ final class PlayerModel: ObservableObject {
     }
 
     private func finished() {
-        guard length > 0 else { return }
+        guard length > 0 else {
+            if stage == .starting { passNotice() }
+            return
+        }
         if clock.time < length * 0.8 { return fail() }          // the source was cut off in the middle
         Watched.shared.put(match, episode, at: length, length: length, minutes: 0)
         Watched.shared.save()
@@ -327,6 +420,7 @@ final class PlayerModel: ObservableObject {
         guardian?.cancel()
         words?.cancel()
         episode = e
+        ownChoice = false
         length = 0
         clock.time = 0
         open(choose: false)
@@ -345,7 +439,7 @@ final class PlayerModel: ObservableObject {
         tellPhone()
     }
     func jump(_ s: Double) { seek((goal ?? clock.time) + s) }
-    func pick(_ t: Track) { engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
+    func pick(_ t: Track) { if t.kind == .audio { soundSet = true }; engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
     func pick(_ s: OuterSubtitle?) {
         chosenWords = true
         engine?.pick(nil, kind: .subtitle)

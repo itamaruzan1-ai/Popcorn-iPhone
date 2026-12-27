@@ -208,7 +208,7 @@ private final class MPVCore: @unchecked Sendable {
         for (k, v) in [("vo", "gpu-next"), ("gpu-api", "vulkan"), ("gpu-context", "moltenvk"), ("hwdec", "videotoolbox"), ("video-rotate", "no"),
                        ("target-colorspace-hint", "yes"), ("keep-open", "yes"), ("idle", "yes"), ("cache", "yes"), ("demuxer-max-bytes", "120MiB"),
                        ("demuxer-max-back-bytes", "40MiB"), ("network-timeout", "25"), ("audio-fallback-to-null", "yes"), ("sid", "no"),
-                       ("sub-auto", "no"), ("sws-allow-zimg", "no"), ("sws-scaler", "bilinear"), ("secondary-sub-visibility", "no"), ("sub-ass-override", "force"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
+                       ("sub-auto", "no"), ("sws-allow-zimg", "no"), ("sws-scaler", "bilinear"), ("secondary-sub-visibility", "no"), ("sub-ass-override", "force"), ("sub-ass-style-overrides", "Encoding=-1"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
             mpv_set_option_string(m, k, v)
         }
         guard mpv_initialize(m) >= 0 else {
@@ -476,6 +476,11 @@ final class MPVEngine: PlayerEngine {
         return false
     }
 
+    /// The sound to start with, so that another language isn't heard first.
+    func prefer(_ language: String) {
+        let long = language.isEmpty ? nil : Locale.LanguageCode(language).identifier(.alpha3)
+        core?.set("alang", [language, long].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ","))
+    }
     func words(_ s: String) { floater.press.say(s, size: style.pip ?? SubtitleStyle.usualPip) }
     /// A track inside the video that isn't shown, only listened to.
     func listen(_ t: Track?) { core?.set("secondary-sid", t?.id ?? "no") }

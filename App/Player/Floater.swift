@@ -235,7 +235,7 @@ final class FramePress: @unchecked Sendable {
         if let d = drawn, d.key == key { return d.image }
         let points = Double(min(shape.height, shape.width * 9 / 16)) * 0.072 * size, style = NSMutableParagraphStyle()
         style.alignment = .center
-        style.baseWritingDirection = words.range(of: "\\p{Hebrew}", options: .regularExpression) != nil ? .rightToLeft : .leftToRight
+        style.baseWritingDirection = SubtitleFile.rightToLeft(words) ? .rightToLeft : .leftToRight
         // White on the scale of a film with a wide range would be as bright as the sun.
         let white = UIColor(white: shape.pq ? 0.6 : shape.hlg ? 0.75 : 1, alpha: 1)
         let looks: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: points, weight: .bold), .foregroundColor: white, .paragraphStyle: style]

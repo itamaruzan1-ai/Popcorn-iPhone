@@ -50,6 +50,8 @@ struct Source: Identifiable, Equatable {
         var hdr: String?
         var codec: String?
         var sound: String?
+        var tongues = Set<String>()     // languages it names, "*" for several
+        var slow = false                // not on the server yet
 
         init(_ text: String) {
             func has(_ p: String) -> Bool { text.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
@@ -57,7 +59,16 @@ struct Source: Identifiable, Equatable {
             hdr = has(#"\b(dv|dovi|dolby[ .]?vision)\b"#) ? "Dolby Vision" : has(#"\bhdr10(\+|plus)"#) ? "HDR10+" : has(#"\bhdr"#) ? "HDR" : nil
             codec = has(#"\bav1\b"#) ? "AV1" : has(#"\b(hevc|[hx][ .]?265)\b"#) ? "HEVC" : has(#"\b(avc|[hx][ .]?264)\b"#) ? "H.264" : nil
             sound = has(#"\batmos\b"#) ? "Atmos" : has(#"\btrue[ .-]?hd\b"#) ? "TrueHD" : has(#"\bdts"#) ? "DTS" : has(#"\b(ddp|dd\+|e-?ac-?3)"#) ? "DD+" : nil
+            slow = has("uncached|⏳|⬇|\\bdownload\\b|not ready")
+            for (flag, code) in Self.flags where text.contains(flag) { tongues.insert(code) }
+            for (words, code) in Self.words where has("\\b(\(words))\\b") { tongues.insert(code) }
+            if has("\\p{Cyrillic}{3}") { tongues.insert("ru") }
+            if has(#"\b(multi|dual)([ ._-]?audio)?\b"#) { tongues.insert("*") }
         }
+        private static let flags = ["🇷🇺": "ru", "🇬🇧": "en", "🇺🇸": "en", "🇦🇺": "en", "🇨🇦": "en", "🇫🇷": "fr", "🇮🇹": "it", "🇪🇸": "es", "🇲🇽": "es", "🇩🇪": "de", "🇵🇱": "pl", "🇧🇷": "pt", "🇵🇹": "pt",
+                                    "🇮🇳": "hi", "🇺🇦": "uk", "🇮🇱": "he", "🇯🇵": "ja", "🇰🇷": "ko", "🇨🇳": "zh", "🇹🇼": "zh", "🇹🇷": "tr", "🇸🇦": "ar", "🇨🇿": "cs", "🇭🇺": "hu"]
+        private static let words = ["russian|rus": "ru", "english|eng": "en", "french|truefrench|vff|vfq|vostfr": "fr", "italian|ita": "it", "spanish|castellano|latino|esp": "es", "german|ger": "de",
+                                    "polish|dubbing pl|lektor": "pl", "hindi|tamil|telugu": "hi", "ukrainian|ukr": "uk", "hebrew|heb": "he", "japanese|jpn": "ja", "korean|kor": "ko", "turkish|tur": "tr", "portuguese|dublado": "pt"]
         var quality: String? { lines == 0 ? nil : lines == 2160 ? "4K" : "\(lines)p" }
     }
 

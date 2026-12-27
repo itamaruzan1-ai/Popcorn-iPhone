@@ -18,6 +18,12 @@ enum Language {
         let short = String(l.prefix { $0.isLetter })
         return known[short] ?? (short.count >= 2 ? short : l)
     }
+    /// One code for each language, whoever wrote it.
+    static func plain(_ s: String) -> String {
+        let c = code(s)
+        return ["cn": "zh", "yue": "zh", "cmn": "zh", "nb": "no", "nn": "no", "nob": "no", "nor": "no", "tl": "fil", "hin": "hi", "tur": "tr", "pol": "pl", "dut": "nl", "nld": "nl",
+                "swe": "sv", "dan": "da", "fin": "fi", "tha": "th", "ukr": "uk", "cze": "cs", "ces": "cs", "hun": "hu", "gre": "el", "ell": "el", "ind": "id", "vie": "vi", "rum": "ro", "ron": "ro"][c] ?? c
+    }
     static func name(_ code: String) -> String {
         guard !code.isEmpty, code != "und" else { return "לא ידוע" }
         return Locale(identifier: "he").localizedString(forLanguageCode: code) ?? code
@@ -104,8 +110,20 @@ enum SubtitleFile {
         s.replacingOccurrences(of: #"\{\\?[^}]*\}|</?[^>]+>"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&quot;", with: "\"")
-            .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+            .split(separator: "\n").map { straight($0.trimmingCharacters(in: .whitespaces)) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
+
+    /// Many Hebrew files were written for players that only know left to right: the full stop stands before the sentence,
+    /// or hidden marks turn it around. Here the direction is known, so the words are put in their true order.
+    static func straight(_ s: String) -> String {
+        let t = s.replacingOccurrences(of: "[\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        guard rightToLeft(t), let r = t.range(of: "^(\\.{3}|…)?[.,!?:;]+", options: .regularExpression) else { return t }
+        let head = String(t[r]), rest = t[r.upperBound...].trimmingCharacters(in: .whitespaces)
+        // "...ואז" goes on from the line before.
+        if head == "..." || head == "…" || rest.isEmpty || rest.last.map({ ".,!?:;…".contains($0) }) == true { return t }
+        return rest + String(head.reversed())
+    }
+    static func rightToLeft(_ s: String) -> Bool { s.range(of: "[\\p{Hebrew}\\p{Arabic}]", options: .regularExpression) != nil }
 
     private static func srt(_ s: String) -> [Cue] {
         var out: [Cue] = [], now: (Double, Double)?, lines: [String] = []
@@ -191,8 +209,8 @@ struct SubtitleText: View {
 
     var body: some View {
         if !text.isEmpty {
-            // Every line has its own direction, so that a full stop or "!" stays at its end.
-            Text(text.split(separator: "\n").map { "\u{2068}\($0)\u{2069}" }.joined(separator: "\n"))
+            // A line with Hebrew in it runs from right to left, also when it opens with a name in English.
+            Text(text.split(separator: "\n").map { (SubtitleFile.rightToLeft(String($0)) ? "\u{2067}" : "\u{2068}") + $0 + "\u{2069}" }.joined(separator: "\n"))
                 .font(.system(size: max(15, min(screen.width, screen.height) * 0.056) * style.size, weight: .semibold))
                 .foregroundStyle(SubtitleStyle.colors[min(max(0, style.color), SubtitleStyle.colors.count - 1)].color)
                 .multilineTextAlignment(.center)
@@ -201,7 +219,7 @@ struct SubtitleText: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))
-                .environment(\.layoutDirection, text.range(of: "\\p{Hebrew}", options: .regularExpression) != nil ? .rightToLeft : .leftToRight)
+                .environment(\.layoutDirection, SubtitleFile.rightToLeft(text) ? .rightToLeft : .leftToRight)
                 .padding(.horizontal, 24)
                 .allowsHitTesting(false)
         }

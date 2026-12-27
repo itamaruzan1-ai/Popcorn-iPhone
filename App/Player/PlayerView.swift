@@ -80,6 +80,8 @@ struct PlayerPage: View {
     @State private var flash: (forward: Bool, seconds: Double, id: Int)?
     @State private var fast = false
     @State private var light: CGFloat?          // the phone's own brightness, to give back
+    @State private var curtain = true           // the popcorn, until the film is really there
+    @State private var lain = false
     @State private var before = 1.0             // the speed before a long press
 
     enum Panel: String, Identifiable { case sources, words, sound; var id: String { rawValue } }
@@ -96,12 +98,12 @@ struct PlayerPage: View {
                 if !model.floating { Words(clock: model.clock, style: model.style, screen: g.size, lifted: shown && model.stage == .on) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.floating { Label("הסרט בחלון הצף", systemImage: "pip.enter").font(.headline).foregroundStyle(.white.opacity(0.7)).allowsHitTesting(false).offset(y: 80) }
-                if model.stage != .on { WaitingPage(model: model, choose: { sheet = .sources }) }
                 if model.waiting && model.stage == .on { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
                 feedback
-                if shown && !locked { keys(g.size, Self.edges).transition(.opacity) }
+                if shown && !locked && !curtain { keys(g.size, Self.edges).transition(.opacity) }
                 if locked && shown { unlock.transition(.opacity) }
-                if let r = model.remark { remark(r) }
+                if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
+                if let r = model.remark, !curtain { remark(r) }
             }
         }
         .ignoresSafeArea()
@@ -124,15 +126,25 @@ struct PlayerPage: View {
             .preferredColorScheme(.dark)
         }
         .onAppear {
-            PopcornDelegate.turn([.landscape, .portrait], now: .landscapeRight)
+            PopcornDelegate.turns = [.landscape, .portrait]
             rest()
         }
         .onChange(of: model.closing) { _, on in if on { leave() } }
         .onChange(of: model.paused) { _, on in if on { withAnimation { shown = true } } else { rest() } }
         .onChange(of: model.stage) { _, s in
             if s == .choosing { sheet = .sources }
-            if s == .on { rest() }
+            if s == .on { rest() } else { curtain = true }
         }
+    }
+
+    /// Once, when the film begins, the picture lies down.
+    private func lie() {
+        guard !lain else { return }
+        lain = true
+        if Self.upright { PopcornDelegate.turn([.landscape, .portrait], now: .landscapeRight) }
+    }
+    private static var upright: Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation.isPortrait ?? true
     }
 
     private func leave() {
@@ -483,51 +495,23 @@ private struct SeekBar: View {
 }
 
 /// Before the picture: the title, and what is happening.
-private struct WaitingPage: View {
-    @ObservedObject var model: PlayerModel
-    let choose: () -> Void
+// MARK: - panels
 
-    var body: some View {
-        ZStack {
-            Ambient(url: model.match.poster)
-            VStack(spacing: 18) {
-                Poster(url: model.match.poster, points: 90)
-                    .frame(width: 90, height: 135)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
-                VStack(spacing: 6) {
-                    Text(model.title).font(.title3.bold())
-                    if let s = model.subtitle { Text(s).font(.subheadline).foregroundStyle(.white.opacity(0.7)) }
-                }
-                if case .trouble(let text) = model.stage {
-                    Text(text).font(.callout).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.85))
-                    HStack(spacing: 10) {
-                        small("ניסיון נוסף") { model.again() }
-                        if !model.sources.isEmpty { small("מקורות", choose) }
-                        small("פתיחה ב-Nuvio") { Handoff.shared.toPhone(model.match, episode: model.episode) }
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        ProgressView().tint(.white)
-                        Text(model.stage == .starting ? "מתחיל…" : model.stage == .choosing ? "בחירת מקור" : "מחפש מקורות…").font(.callout)
-                    }
-                    .foregroundStyle(.white.opacity(0.85))
-                    if !model.sources.isEmpty { small("בחירת מקור", choose) }
-                }
+/// Lying down a panel covers the whole screen, and nothing shows that it can be pulled away.
+private struct CloseKey: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button { Haptics.tick(); dismiss() } label: { Image(systemName: "xmark").font(.system(size: 15, weight: .bold)) }
+                    .accessibilityLabel("סגירה")
             }
-            .environment(\.layoutDirection, .rightToLeft)
-            .foregroundStyle(.white)
-            .padding(30)
         }
     }
-
-    private func small(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 18).frame(height: 42).glassKey(Capsule())
-            .press(title, action)
-    }
 }
-
-// MARK: - panels
+private extension View {
+    func closeKey() -> some View { modifier(CloseKey()) }
+}
 
 private struct SourcesPanel: View {
     @ObservedObject var model: PlayerModel
@@ -542,12 +526,12 @@ private struct SourcesPanel: View {
         NavigationStack {
             List {
                 if model.sources.isEmpty {
-                    HStack { Text(model.pending > 0 ? "מחפש מקורות…" : "אין מקורות"); Spacer(); if model.pending > 0 { ProgressView() } }.foregroundStyle(.secondary)
+                    HStack { Text(model.pending > 0 ? "מחפש מקורות…" : "אין מקורות"); Spacer(); if model.pending > 0 { ProgressView() } }.foregroundStyle(Color.secondary)
                 }
                 ForEach(shown) { s in
                     Button {
                         Haptics.click()
-                        model.play(s)
+                        model.play(s, chosen: true)
                         done()
                     } label: { row(s) }
                 }
@@ -574,7 +558,7 @@ private struct SourcesPanel: View {
             }
             .navigationTitle("מקורות · \(model.sources.count)")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("סיום", action: done) } }
+            .closeKey()
         }
     }
 
@@ -585,11 +569,11 @@ private struct SourcesPanel: View {
                     Text(t).font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(.white.opacity(0.14)))
                 }
                 Spacer(minLength: 0)
-                if let z = s.sizeText { Text(z).font(.caption).foregroundStyle(.secondary) }
-                if model.source == s { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                if let z = s.sizeText { Text(z).font(.caption).foregroundStyle(Color.secondary) }
+                if model.source == s { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
             }
-            Text(s.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-            if !s.detail.isEmpty { Text(s.detail).font(.caption).foregroundStyle(.secondary).lineLimit(6) }
+            Text(s.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
+            if !s.detail.isEmpty { Text(s.detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(6) }
         }
         .padding(.vertical, 2)
         .contentShape(Rectangle())
@@ -629,13 +613,14 @@ private struct WordsPanel: View {
                         }
                     }
                     if model.canChoose { NavigationLink("לפי שורה: לוחצים על מה שאומרים עכשיו") { LinesPanel(model: model) } }
-                    if model.synced { Label("סונכרן לבד לפי הכתוביות שבתוך הסרטון", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(.secondary) }
+                    if model.synced { Label("סונכרן לבד לפי הכתוביות שבתוך הסרטון", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(Color.secondary) }
                     if model.delay != 0 { Button("איפוס") { model.shift(0) } }
                 }
                 StyleSection(style: $model.style)
             }
             .navigationTitle("כתוביות")
             .navigationBarTitleDisplayMode(.inline)
+            .closeKey()
         }
     }
 
@@ -646,11 +631,11 @@ private struct WordsPanel: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(name).foregroundStyle(.primary)
-                    if let more, !more.isEmpty { Text(more).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                    Text(name).foregroundStyle(Color.primary)
+                    if let more, !more.isEmpty { Text(more).font(.caption).foregroundStyle(Color.secondary).lineLimit(2) }
                 }
                 Spacer()
-                if on { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                if on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
             }
         }
     }
@@ -669,8 +654,8 @@ private struct LinesPanel: View {
                     model.now(c)
                 } label: {
                     HStack(alignment: .top, spacing: 12) {
-                        Text(clockText(c.from + model.delay)).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
-                        Text(c.text).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                        Text(clockText(c.from + model.delay)).font(.caption).monospacedDigit().foregroundStyle(Color.secondary).frame(width: 58, alignment: .leading)
+                        Text(c.text).foregroundStyle(Color.primary).multilineTextAlignment(.leading)
                     }
                 }
                 .id(i)
@@ -715,7 +700,7 @@ private struct SoundPanel: View {
         NavigationStack {
             List {
                 let sounds = model.tracks.filter { $0.kind == .audio }
-                if sounds.isEmpty { Text("אין מידע על פסי הקול").foregroundStyle(.secondary) }
+                if sounds.isEmpty { Text("אין מידע על פסי הקול").foregroundStyle(Color.secondary) }
                 ForEach(sounds) { t in
                     Button {
                         Haptics.tick()
@@ -723,17 +708,18 @@ private struct SoundPanel: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(Language.name(t.language)).foregroundStyle(.primary)
-                                if !t.name.isEmpty { Text(t.name).font(.caption).foregroundStyle(.secondary) }
+                                Text(Language.name(t.language)).foregroundStyle(Color.primary)
+                                if !t.name.isEmpty { Text(t.name).font(.caption).foregroundStyle(Color.secondary) }
                             }
                             Spacer()
-                            if t.on { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                            if t.on { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
                         }
                     }
                 }
             }
             .navigationTitle("קול")
             .navigationBarTitleDisplayMode(.inline)
+            .closeKey()
         }
     }
 }
