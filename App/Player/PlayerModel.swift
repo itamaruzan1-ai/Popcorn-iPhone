@@ -29,6 +29,8 @@ struct PlayRequest: Identifiable, Equatable {
 final class PlayerClock: ObservableObject {
     @Published var time = 0.0
     @Published var buffered = 0.0
+    @Published var speed = 0.0                  // bytes a second
+    @Published var filled = 0                   // percent, while it waits
     @Published var words = ""
 }
 
@@ -80,6 +82,8 @@ final class PlayerModel: ObservableObject {
     private var timeline: (id: String, lines: [Timeline.Reference])?
     private var fitter: Task<Void, Never>?
     private var stalls: [Date] = []
+    private var measured = 0
+    private var told = Date.distantPast
     private static var heavy: (rate: Double, at: Date)?         // bytes a second that the network couldn't carry
     private var failed = Set<String>()
     private var apart = Set<String>()           // sources that Apple's player refused
@@ -232,15 +236,58 @@ final class PlayerModel: ObservableObject {
             Prefs.original && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
         }
         let good = left.filter { !$0.facts.slow && !dubbed($0) }
-        for pool in [good.filter { !tooHeavy($0) }, good, left.filter { !dubbed($0) }, left] {
+        let fit = good.filter(fits)
+        // Nothing is light enough: the lightest stops the least.
+        if fit.isEmpty, let s = good.min(by: { (rate($0) ?? .infinity) < (rate($1) ?? .infinity) }) { return s }
+        for pool in [fit, left.filter { !dubbed($0) }, left] {
             if let group, let s = pool.first(where: { $0.group == group }) { return s }
-            if let s = pool.first(where: { $0.facts.lines <= most }) ?? pool.first { return s }
+            if let s = Self.finest(pool, most: most) { return s }
         }
         return nil
     }
 
+    /// The sharpest that is allowed; of those an IMAX version, which has more of the picture; of those the first in the add-ons' own order.
+    private static func finest(_ list: [Source], most: Int) -> Source? {
+        let allowed = list.filter { $0.facts.lines <= most }
+        return (allowed.isEmpty ? list : allowed).enumerated().max { a, b in
+            (a.element.facts.lines, a.element.facts.imax ? 1 : 0, -a.offset) < (b.element.facts.lines, b.element.facts.imax ? 1 : 0, -b.offset)
+        }?.element
+    }
+
+    /// What this network was seen to carry, on Wi-Fi and outside it apart. Kept for a day.
+    private static var carries: Double? {
+        get {
+            let d = UserDefaults.standard, k = NetState.shared.mobile ? "carries.mobile" : "carries.wifi"
+            guard let at = d.object(forKey: k + ".at") as? Date, Date().timeIntervalSince(at) < 86400 else { return nil }
+            return d.object(forKey: k) as? Double
+        }
+        set {
+            let d = UserDefaults.standard, k = NetState.shared.mobile ? "carries.mobile" : "carries.wifi"
+            d.set(newValue, forKey: k)
+            d.set(Date(), forKey: k + ".at")
+        }
+    }
+    /// It will play without stopping, as far as is known. A film isn't even: its busy parts take more than its average.
+    private func fits(_ s: Source) -> Bool {
+        guard !tooHeavy(s) else { return false }
+        guard let r = rate(s), let c = Self.carries else { return true }
+        return r * 1.35 < c
+    }
+    private func came(_ v: Double) {
+        clock.speed = clock.speed == 0 ? v : clock.speed * 0.7 + v * 0.3
+        measured += 1
+        guard measured >= 8, Date().timeIntervalSince(told) > 10 else { return }
+        told = Date()
+        Self.carries = Self.carries.map { $0 * 0.6 + clock.speed * 0.4 } ?? clock.speed
+    }
+    /// 0: it will stop, 1: just enough, 2: more than enough.
+    var health: Int {
+        guard let s = source, let r = rate(s), clock.speed > 0 else { return 2 }
+        return clock.buffered - clock.time > 60 || clock.speed > r * 1.35 ? 2 : clock.speed > r ? 1 : 0
+    }
+
     private func rate(_ s: Source) -> Double? {
-        let seconds = length > 0 && s == source ? length : Double(minutes ?? 0) * 60
+        let seconds = length > 0 && s == source ? length : Double(minutes ?? (isTV ? 45 : 110)) * 60
         return s.size.flatMap { seconds > 0 ? Double($0) / seconds : nil }
     }
     /// For a while after a source kept stopping, others as large are not the first choice.
@@ -249,17 +296,17 @@ final class PlayerModel: ObservableObject {
         return r > h.rate * 0.7
     }
 
-    /// The film stopped to load. Three times in two minutes means that this source is more than the network can carry.
+    /// The film stopped to load. Twice in two minutes means that this source is more than the network can carry.
     private func ranOut(_ speed: Double) {
         guard stage == .on, Date().timeIntervalSince(begun) > 8, Date().timeIntervalSince(goalSet) > 6, let s = source else { return }
         stalls = (stalls + [Date()]).filter { Date().timeIntervalSince($0) < 120 }
-        guard stalls.count >= 3 else { return }
+        guard stalls.count >= 2 else { return }
         stalls = []
         let now = rate(s) ?? 0, most = speed > 50_000 ? min(now * 0.7, speed * 0.85) : now * 0.6
         guard now > 0 else { return say("הרשת איטית למקור הזה") }
         Self.heavy = (now, Date())
         let lighter = sources.filter { !failed.contains($0.id) && !$0.facts.slow && $0 != s && (rate($0) ?? .infinity) < now * 0.75 }
-        guard let n = lighter.first(where: { (rate($0) ?? .infinity) <= most }) ?? lighter.min(by: { (rate($0) ?? 0) < (rate($1) ?? 0) }) else { return say("הרשת איטית למקור הזה, ואין קל יותר") }
+        guard let n = Self.finest(lighter.filter { (rate($0) ?? .infinity) <= most }, most: Prefs.most) ?? lighter.min(by: { (rate($0) ?? 0) < (rate($1) ?? 0) }) else { return say("הרשת איטית למקור הזה, ואין קל יותר") }
         say("הרשת איטית למקור הזה, עובר לקל יותר")
         play(n, from: clock.time)
     }
@@ -276,6 +323,9 @@ final class PlayerModel: ObservableObject {
         begunAt = at
         begun = Date()
         asked = false
+        measured = 0
+        clock.speed = 0
+        clock.filled = 0
         stalls = []
         fitter?.cancel()
         fitting = .idle
@@ -398,6 +448,8 @@ final class PlayerModel: ObservableObject {
             if floatSoon { floatSoon = false; engine?.float() }
         case .time(let t): if stage != .starting || Date().timeIntervalSince(begun) > 0.4 { moved(t) }
         case .buffered(let t): clock.buffered = t
+        case .speed(let v): came(v)
+        case .filling(let p): clock.filled = p
         case .slow(let v): ranOut(v)
         case .waiting(let on):
             guard waiting != on else { return }

@@ -104,7 +104,7 @@ struct PlayerPage: View {
                 if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.floating { Label("הסרט בחלון הצף", systemImage: "pip.enter").font(.headline).foregroundStyle(.white.opacity(0.7)).allowsHitTesting(false).offset(y: 80) }
-                if model.waiting && model.stage == .on { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
+                if model.waiting && model.stage == .on { Filling(clock: model.clock) }
                 feedback
                 // Always there, and only fades: what is taken off the page goes at once, and that hurts the eyes.
                 keys(g.size, Self.edges)
@@ -439,6 +439,7 @@ struct PlayerPage: View {
                                 .press("הפרק הבא") { model.go(n) }
                             }
                         }
+                        LoadLine(model: model, clock: model.clock)
                         SeekBar(clock: model.clock, glimpse: model.glimpse, length: model.length, seek: { model.seek($0) }, peek: { model.peek($0) }, touched: { hiding?.cancel() }, left: rest)
                     }
                     .padding(.bottom, wide ? 18 : edges.bottom + 8)
@@ -515,6 +516,40 @@ private struct Words: View {
         .frame(maxWidth: .infinity)
         .padding(.bottom, max(screen.height * style.height, lifted ? 122 : 0))
         .animation(.easeOut(duration: 0.2), value: lifted)
+        .allowsHitTesting(false)
+    }
+}
+
+/// It stopped to load: how much of what it waits for is here.
+private struct Filling: View {
+    @ObservedObject var clock: PlayerClock
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView().controlSize(.large).tint(.white)
+            if clock.filled > 0 && clock.filled < 100 { Text("\(clock.filled)%").font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white).shadow(color: .black, radius: 4) }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// What plays, how far ahead it is loaded, and how fast it comes. The dot: green, there is enough; yellow, just enough; red, it is going to stop.
+private struct LoadLine: View {
+    @ObservedObject var model: PlayerModel
+    @ObservedObject var clock: PlayerClock
+
+    var body: some View {
+        let f = model.source?.facts, ahead = max(0, clock.buffered - clock.time)
+        HStack(spacing: 8) {
+            Text([f?.quality, f?.imax == true ? "IMAX" : nil, f?.hdr].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+            Spacer(minLength: 8)
+            if let n = f?.seeds, n > 0 { Label("\(n)", systemImage: "person.2.fill").foregroundStyle(.white.opacity(0.6)) }
+            if clock.speed > 0 { Circle().fill([Color.red, .yellow, .green][model.health]).frame(width: 7, height: 7) }
+            Text("נטען \(clockText(ahead)) קדימה").lineLimit(1)
+            if clock.speed > 0 { Text(String(format: "%.0f Mb/s", clock.speed * 8 / 1_000_000)).foregroundStyle(.white.opacity(0.6)) }
+        }
+        .font(.system(size: 12, weight: .semibold, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(.white.opacity(0.85))
         .allowsHitTesting(false)
     }
 }
@@ -726,7 +761,7 @@ private struct SourcesPanel: View {
     private func row(_ s: Source) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                ForEach([s.facts.quality, s.facts.hdr, s.facts.codec, s.facts.sound].compactMap { $0 }, id: \.self) { t in
+                ForEach([s.facts.quality, s.facts.imax ? "IMAX" : nil, s.facts.hdr, s.facts.codec, s.facts.sound].compactMap { $0 }, id: \.self) { t in
                     Text(t).font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(.white.opacity(0.14)))
                 }
                 Spacer(minLength: 0)

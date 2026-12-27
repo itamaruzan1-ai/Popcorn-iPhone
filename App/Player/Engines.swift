@@ -15,6 +15,8 @@ struct Track: Identifiable, Equatable, Sendable {
 enum EngineEvent: Sendable {
     case ready(length: Double)
     case time(Double)
+    case speed(Double)              // how fast it comes, bytes a second, while more is still wanted
+    case filling(Int)               // of what it waits for, in percent
     case slow(Double)               // it ran out of film; how fast it was coming, bytes a second
     case buffered(Double)
     case waiting(Bool)
@@ -219,7 +221,7 @@ private final class MPVCore: @unchecked Sendable {
         }
         mpv = m
         for (n, f) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("demuxer-cache-time", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
-                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE), ("secondary-sub-start", MPV_FORMAT_DOUBLE)] {
+                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE), ("secondary-sub-start", MPV_FORMAT_DOUBLE), ("cache-speed", MPV_FORMAT_DOUBLE), ("cache-buffering-state", MPV_FORMAT_DOUBLE)] {
             mpv_observe_property(m, 0, n, f)
         }
         mpv_set_wakeup_callback(m, { ctx in
@@ -303,6 +305,8 @@ private final class MPVCore: @unchecked Sendable {
         case "secondary-sub-start": if let t = number { tell(.line(t)) }
         case "duration": if loaded, let d = number { tell(.ready(length: d)) }
         case "demuxer-cache-time": if let t = number { tell(.buffered(t)) }
+        case "cache-speed": if let v = number, v > 0, text(m, "demuxer-cache-idle") != "yes" { tell(.speed(v)) }
+        case "cache-buffering-state": if let v = number { tell(.filling(Int(v))) }
         case "pause": if let flag { tell(.paused(flag)) }
         case "paused-for-cache", "seeking":
             if let flag { tell(.waiting(flag)) }

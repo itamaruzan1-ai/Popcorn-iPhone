@@ -52,6 +52,8 @@ struct Source: Identifiable, Equatable {
         var sound: String?
         var tongues = Set<String>()     // languages it names, "*" for several
         var slow = false                // not on the server yet
+        var imax = false
+        var seeds: Int?                 // how many share it, when the add-on says so
 
         init(_ text: String) {
             func has(_ p: String) -> Bool { text.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
@@ -59,6 +61,8 @@ struct Source: Identifiable, Equatable {
             hdr = has(#"\b(dv|dovi|dolby[ .]?vision)\b"#) ? "Dolby Vision" : has(#"\bhdr10(\+|plus)"#) ? "HDR10+" : has(#"\bhdr"#) ? "HDR" : nil
             codec = has(#"\bav1\b"#) ? "AV1" : has(#"\b(hevc|[hx][ .]?265)\b"#) ? "HEVC" : has(#"\b(avc|[hx][ .]?264)\b"#) ? "H.264" : nil
             sound = has(#"\batmos\b"#) ? "Atmos" : has(#"\btrue[ .-]?hd\b"#) ? "TrueHD" : has(#"\bdts"#) ? "DTS" : has(#"\b(ddp|dd\+|e-?ac-?3)"#) ? "DD+" : nil
+            imax = has(#"\bimax\b"#)
+            if let r = text.range(of: "[👤👥🌱]\u{FE0F}?\\s*[0-9]+", options: .regularExpression) { seeds = Int(text[r].filter { $0.isASCII && $0.isNumber }) }
             slow = has("uncached|⏳|⬇|\\bdownload\\b|not ready")
             for (flag, code) in Self.flags where text.contains(flag) { tongues.insert(code) }
             for (words, code) in Self.words where has("\\b(\(words))\\b") { tongues.insert(code) }
