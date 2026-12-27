@@ -94,6 +94,9 @@ final class PlayerModel: ObservableObject {
     private var israeli = false                 // made in Israel, also together with others
     private var root: [String] = []             // the ids without the episode
     private var unanswered = Set<String>()      // add-ons
+    private var answers: [String: [Source]] = [:]   // by add-on, as they came
+    private var order: [String] = []
+    private var checked = Set<String>()         // add-ons whose files were compared with the film and put in order
     private var late = false                    // the preferred add-on had its time
     private var patience: Task<Void, Never>?
     private var hand: (from: String, dub: Bool)?    // what was chosen by hand, for the episodes that follow
@@ -141,6 +144,8 @@ final class PlayerModel: ObservableObject {
         patience?.cancel()
         stage = .looking
         unanswered = []
+        answers = [:]
+        checked = []
         late = false
         held = nil
         warmed = false
@@ -179,19 +184,20 @@ final class PlayerModel: ObservableObject {
             unanswered = Set(AddonStore.shared.addons.filter { $0.on && $0.pick("stream", type: type, from: ids) != nil }.map(\.id))
             pending = unanswered.count
             if !choose { bePatient() }
-            var torrents = 0, silent: [String] = [], answers: [String: [Source]] = [:]
-            let order = AddonStore.shared.addons.map(\.id)
+            var torrents = 0, silent: [String] = []
+            order = AddonStore.shared.addons.map(\.id)
             await AddonStore.shared.sources(type: type, ids: ids) { [weak self] a in
                 guard let self, !Task.isCancelled else { return }
                 pending -= 1
                 unanswered.remove(a.addon.id)
                 torrents += a.torrents
                 if a.failed { silent.append(a.addon.name) }
-                answers[a.addon.id] = a.addon.kind == .telegram ? judged(a.sources) : a.sources
-                sources = order.flatMap { answers[$0] ?? [] }
+                answers[a.addon.id] = a.sources
+                sources = order.flatMap { self.answers[$0] ?? [] }
                 if choose { if !sources.isEmpty && stage == .looking { stage = .choosing } }
                 // What comes after a source began to play only joins the list.
                 else if stage == .looking, let s = best() { play(s, from: held) }
+                if stage != .looking { steps.forEach(check) }       // the film is on its way: now there is time to put the list in order
             }
             guard !Task.isCancelled, stage == .looking else { return }
             pending = 0
@@ -217,6 +223,14 @@ final class PlayerModel: ObservableObject {
     }
 
     /// Telegram is searched by name, so another film or episode may come up. The right one first, and of it the best picture.
+    /// Only when a source of it is about to be chosen: where AIOStreams comes first this never happens before the film starts.
+    private func check(_ step: Step) {
+        let new = step.from.subtracting(checked).filter { answers[$0]?.first?.kind == .telegram }
+        guard !new.isEmpty else { return }
+        for a in new { answers[a] = judged(answers[a] ?? []) }
+        checked.formUnion(new)
+        sources = order.flatMap { answers[$0] ?? [] }
+    }
     private func judged(_ list: [Source]) -> [Source] {
         Naming.ordered(list.map { s in
             var s = s
@@ -301,6 +315,7 @@ final class PlayerModel: ObservableObject {
         let steps = steps, tired = tired
         let waits = stage == .looking && !late
         for s in steps {
+            check(s)
             if let found = pick(s, without: tired) { return found }
             if waits && !s.from.isDisjoint(with: unanswered) { return nil }
         }
