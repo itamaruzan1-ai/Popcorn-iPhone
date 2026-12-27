@@ -1,0 +1,36 @@
+name: Popcorn
+options:
+  bundleIdPrefix: com.gabriel
+  deploymentTarget:
+    iOS: "18.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    DEVELOPMENT_LANGUAGE: he
+targets:
+  Popcorn:
+    type: application
+    platform: iOS
+    sources: [App]
+    scheme: {}
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: "פופקורן"
+        CFBundleDevelopmentRegion: he
+        CFBundleLocalizations: [he]
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIUserInterfaceStyle: Dark
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationQueriesSchemes: [nuvio, tvremote]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gabriel.popcorn
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -1,0 +1,128 @@
+import SwiftUI
+import UIKit
+
+/// Where a title goes: to Nuvio on this phone, or to the TV through the remote app.
+@MainActor
+final class Handoff: ObservableObject {
+    static let shared = Handoff()
+
+    struct Problem: Identifiable {
+        var id: String { title }
+        let title: String
+        let text: String
+    }
+    @Published var problem: Problem?
+
+    /// Nuvio on the phone opens the page of a title, also when an episode was chosen.
+    func toPhone(_ m: MediaMatch, episode: Episode? = nil) {
+        guard let url = URL(string: m.nuvioLink) else { return }
+        go(url, m, episode, .init(title: "Nuvio לא נפתח", text: "צריך שהאפליקציה Nuvio תהיה מותקנת באייפון."))
+    }
+
+    /// The remote starts it on the TV, the very episode too.
+    func toTV(_ m: MediaMatch, episode: Episode? = nil) {
+        guard let id = m.tmdb else { return }
+        var c = URLComponents()
+        c.scheme = "tvremote"
+        c.host = "play"
+        c.path = "/\(m.type)/\(id)"
+        var q = [URLQueryItem(name: "t", value: m.title)]
+        if let y = m.year { q.append(.init(name: "y", value: y)) }
+        if let p = m.poster?.lastPathComponent { q.append(.init(name: "p", value: "/" + p)) }
+        if let e = episode {
+            q.append(.init(name: "s", value: String(e.season)))
+            q.append(.init(name: "e", value: String(e.number)))
+        }
+        c.queryItems = q
+        guard let url = c.url else { return }
+        go(url, m, episode, .init(title: "השלט לא נפתח", text: "ההפעלה בטלוויזיה עוברת דרך האפליקציה \"שלט\", בגרסה האחרונה שלה."))
+    }
+
+    private func go(_ url: URL, _ m: MediaMatch, _ e: Episode?, _ trouble: Problem) {
+        Haptics.strong()
+        UIApplication.shared.open(url, options: [:]) { ok in
+            Task { @MainActor in
+                guard ok else {
+                    self.problem = trouble
+                    return
+                }
+                if let e, let id = m.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
+                RecentTitles.shared.add(m)
+            }
+        }
+    }
+}
+
+extension View {
+    func handoffAlert() -> some View { modifier(HandoffAlert()) }
+}
+
+private struct HandoffAlert: ViewModifier {
+    @ObservedObject private var handoff = Handoff.shared
+    func body(content: Content) -> some View {
+        content.alert(handoff.problem?.title ?? "", isPresented: Binding(get: { handoff.problem != nil }, set: { if !$0 { handoff.problem = nil } })) {
+            Button("סגירה", role: .cancel) {}
+        } message: {
+            Text(handoff.problem?.text ?? "")
+        }
+    }
+}
+
+/// What the pages call to start a title. A title opens at once; an episode asks where, because on the phone only the page of its series opens.
+@MainActor
+final class PlayFlow: ObservableObject {
+    struct Choice { let match: MediaMatch; let episode: Episode }
+
+    @Published var choosing: Choice?
+    let showing: MediaMatch? = nil          // nothing covers the page here
+
+    func ask(_ m: MediaMatch, episode: Episode? = nil, always: Bool = false) {
+        if let episode { choosing = Choice(match: m, episode: episode) } else { Handoff.shared.toPhone(m) }
+    }
+}
+
+extension View {
+    func playFlow(_ flow: PlayFlow) -> some View { modifier(EpisodeChoice(flow: flow)) }
+}
+
+private struct EpisodeChoice: ViewModifier {
+    @ObservedObject var flow: PlayFlow
+    func body(content: Content) -> some View {
+        content.confirmationDialog(flow.choosing.map { "\($0.match.title) · \($0.episode.label)" } ?? "",
+                                   isPresented: Binding(get: { flow.choosing != nil }, set: { if !$0 { flow.choosing = nil } }),
+                                   titleVisibility: .visible, presenting: flow.choosing) { c in
+            Button("הפעלת הפרק בטלוויזיה") { Handoff.shared.toTV(c.match, episode: c.episode) }
+            Button("פתיחת הסדרה ב-Nuvio באייפון") { Handoff.shared.toPhone(c.match, episode: c.episode) }
+            Button("ביטול", role: .cancel) {}
+        }
+    }
+}
+
+/// The white main key.
+struct PlayKey<Label: View>: View {
+    let match: MediaMatch
+    let play: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button(action: play) { label() }.buttonStyle(TileStyle())
+    }
+}
+
+/// The small key beside it.
+struct TVKey: View {
+    let match: MediaMatch
+    let size: CGFloat
+
+    var body: some View {
+        Button { Handoff.shared.toTV(match) } label: {
+            Image(systemName: "tv")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .glassKey(Circle())
+        }
+        .buttonStyle(TileStyle())
+        .accessibilityLabel("הפעלה בטלוויזיה")
+    }
+}
