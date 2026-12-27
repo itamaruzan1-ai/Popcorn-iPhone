@@ -31,13 +31,40 @@ final class Floater: NSObject {
     override init() {
         super.init()
         layer.videoGravity = .resizeAspect
-        layer.isHidden = true               // and clear: until the first frame the page's own picture shows through
+        layer.backgroundColor = UIColor.black.cgColor
+        layer.zPosition = -1                // under the picture of the page, but always there and never empty: see prime
         let out = layer.sampleBufferRenderer
         press.output = { sample in
             if out.status == .failed || out.requiresFlushToResumeDecoding { out.flush() }
             out.enqueue(sample)
         }
-        press.first = { [weak self] in Task { @MainActor in self?.openNow() } }
+        press.first = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.on || self.ready else { return }
+                self.above()
+                self.openNow()
+            }
+        }
+    }
+
+    /// The phone decides whether to open the window at the very moment the app is left, and only for a layer that already shows something and
+    /// plays. So as long as the film runs a black picture of its shape waits here, under the real one.
+    func prime(_ width: Int, _ height: Int) {
+        guard !on, !ready else { return }
+        shape = (width, height)
+        prepare()
+        press.black(width, height)
+        controller?.invalidatePlaybackState()
+    }
+    private var shape: (Int, Int)?
+
+    /// Over the picture of the page, which stands still from now on. Its own black hides the last scene.
+    private func above() { place(1) }
+    private func place(_ z: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.zPosition = z
+        CATransaction.commit()
     }
 
     /// The frames are asked for; the window opens with the first of them.
@@ -45,7 +72,6 @@ final class Floater: NSObject {
         on = true
         ready = false
         prepare()
-        layer.isHidden = false
         press.waitForFirst()
         attempt?.cancel()
         attempt = Task {
@@ -67,7 +93,7 @@ final class Floater: NSObject {
     func standBy() {
         prepare()
         ready = true
-        layer.isHidden = false
+        press.waitForFirst()
         controller?.invalidatePlaybackState()
     }
     func standDown() { ready = false }
@@ -91,12 +117,12 @@ final class Floater: NSObject {
     }
 
     func stop() { controller?.stopPictureInPicture() }
-    func refresh() { if on { controller?.invalidatePlaybackState() } }
+    func refresh() { controller?.invalidatePlaybackState() }
 
     /// Back in the page: the picture of the page is there again, so this one steps aside.
     func hide() {
-        layer.isHidden = true
-        layer.sampleBufferRenderer.flush(removingDisplayedImage: true) {}
+        place(-1)
+        if let s = shape { prime(s.0, s.1) }        // ready for the next time
     }
 }
 
@@ -106,6 +132,7 @@ extension Floater: AVPictureInPictureControllerDelegate, AVPictureInPictureSampl
             attempt?.cancel()
             on = true
             ready = false
+            above()
             started()
         }
     }
@@ -174,6 +201,20 @@ final class FramePress: @unchecked Sendable {
             mpv_render_context_set_update_callback(c, nil, nil)
             mpv_render_context_free(c)
             context = nil
+        }
+    }
+
+    func black(_ width: Int, _ height: Int) {
+        queue.async {
+            let mine = self.shape, had = self.pool
+            self.shape = Shape(width: max(2, width), height: max(2, height))
+            self.pool = nil
+            defer { self.shape = mine; self.pool = had }
+            guard let b = self.buffer() else { return }
+            CVPixelBufferLockBaseAddress(b, [])
+            if let p = CVPixelBufferGetBaseAddress(b) { memset(p, 0, CVPixelBufferGetBytesPerRow(b) * CVPixelBufferGetHeight(b)) }
+            CVPixelBufferUnlockBaseAddress(b, [])
+            if let s = self.sample(b) { self.output(s) }
         }
     }
 

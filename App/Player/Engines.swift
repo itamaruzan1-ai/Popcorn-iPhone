@@ -355,6 +355,15 @@ private final class MPVCore: @unchecked Sendable {
         }
     }
 
+    /// The shape of the picture, not larger than the floating window needs.
+    func shape(_ then: @escaping @Sendable (Int, Int) -> Void) {
+        queue.async {
+            guard let m = self.mpv, let w = Double(self.text(m, "video-params/dw") ?? ""), let h = Double(self.text(m, "video-params/dh") ?? ""), w > 0, h > 0 else { return }
+            let k = min(1, 960 / max(w, h))
+            then(max(2, Int(w * k) / 2 * 2), max(2, Int(h * k) / 2 * 2))
+        }
+    }
+
     /// The same film, from the same place, through the other output.
     func frames(_ on: Bool, then: @escaping @Sendable (Bool) -> Void) {
         queue.async {
@@ -458,6 +467,7 @@ final class MPVEngine: PlayerEngine {
     private let floater = Floater()
     private var style = SubtitleStyle(), delay = 0.0, filled = false, bright = false
     private var now = (time: 0.0, length: 0.0, paused: false)
+    private var primed = Date.distantPast
     private var away = false                    // the window was closed while the app was behind
 
     init() {
@@ -478,7 +488,13 @@ final class MPVEngine: PlayerEngine {
 
     private func heard(_ e: EngineEvent) {
         switch e {
-        case .time(let t): now.time = t
+        case .time(let t):
+            now.time = t
+            // Now and then again: after another source, or whatever emptied the layer.
+            if !floater.on, !floater.ready, Date().timeIntervalSince(primed) > 20 {
+                primed = Date()
+                core?.shape { [weak self] w, h in Task { @MainActor in self?.floater.prime(w, h) } }
+            }
         case .ready(let l): now.length = l; floater.prepare(); floater.refresh()
         case .paused(let p): now.paused = p; floater.refresh()
         default: break
@@ -558,7 +574,7 @@ final class MPVEngine: PlayerEngine {
     /// mpv reads and shows this file by itself.
     func add(_ subtitle: URL) { core?.command(["sub-add", subtitle.absoluteString, "select"], later: true) }
 
-    func load(_ url: URL, headers: [String: String], at: Double) { core?.load(url.absoluteString, headers: headers, at: at) }
+    func load(_ url: URL, headers: [String: String], at: Double) { primed = .distantPast; core?.load(url.absoluteString, headers: headers, at: at) }
     func play() { core?.set("pause", "no") }
     func pause() { core?.set("pause", "yes") }
     func seek(_ t: Double) { now.time = t; floater.refresh(); core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }

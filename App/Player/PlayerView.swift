@@ -108,7 +108,6 @@ struct PlayerPage: View {
                 if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes)
                         .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? 300 : 0) }
                 FingerPad(tell: finger).accessibilityHidden(true)
-                if model.floating { Label("הסרט בחלון הצף", systemImage: "pip.enter").font(.headline).foregroundStyle(.white.opacity(0.7)).allowsHitTesting(false).offset(y: 80) }
                 if model.waiting && model.stage == .on { Filling(clock: model.clock) }
                 feedback
                 // Always there, and only fades: what is taken off the page goes at once, and that hurts the eyes.
