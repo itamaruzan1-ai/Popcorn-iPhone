@@ -94,10 +94,15 @@ struct PlayKey<Label: View>: View {
 struct MoreKey: View {
     let match: MediaMatch
     let size: CGFloat
+    @ObservedObject private var rules = RuleBook.shared
 
     var body: some View {
         Menu {
             Button { PlayerCenter.shared.play(match, choose: true) } label: { Label("בחירת מקור", systemImage: "list.bullet.rectangle") }
+            Picker(selection: Binding(get: { rules[match] }, set: { rules[match] = $0 })) {
+                ForEach(SourceRule.allCases, id: \.self) { Text($0.name).tag($0) }
+            } label: { Label("מקור מועדף", systemImage: "star") }
+            .pickerStyle(.menu)
             Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
             Button { Handoff.shared.toPhone(match) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
         } label: {

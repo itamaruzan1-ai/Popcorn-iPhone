@@ -14,6 +14,8 @@ struct Addon: Identifiable, Equatable {
     var version: String
     var resources: [Resource]
     var on = true
+    var manifest: String? = nil         // the id in its manifest
+    var role: AddonKind? = nil          // what the owner said it is
 
     /// The first of these ids that the add-on knows.
     func pick(_ resource: String, type: String, from ids: [String]) -> String? {
@@ -33,6 +35,8 @@ struct Addon: Identifiable, Equatable {
 struct Source: Identifiable, Equatable {
     let id: String
     let addon: String
+    let from: String            // the id of the add-on
+    let kind: AddonKind
     let url: URL
     let headers: [String: String]
     let title: String
@@ -43,6 +47,15 @@ struct Source: Identifiable, Equatable {
     let group: String?          // sources of one release, for the next episode
     let subtitles: [OuterSubtitle]
     let facts: Facts
+    var verdict = Naming.Verdict.right      // is it this film, this episode
+
+    var bytes: Int64? { size ?? facts.bytes }
+    /// The line that names the file.
+    var file: String {
+        if let filename { return filename }
+        let lines = detail.split(separator: "\n").map(String.init)
+        return lines.first { $0.range(of: Facts.video, options: [.regularExpression, .caseInsensitive]) != nil } ?? lines.first ?? title
+    }
 
     /// What the names tell about the picture and the sound.
     struct Facts: Equatable {
@@ -53,9 +66,15 @@ struct Source: Identifiable, Equatable {
         var tongues = Set<String>()     // languages it names, "*" for several
         var slow = false                // not on the server yet
         var imax = false
+        var dub = false                 // to Hebrew
+        var bytes: Int64?               // as it is written there
+        var fake = false                // a message that looks like a source
         var seeds: Int?                 // how many share it, when the add-on says so
 
-        init(_ text: String) {
+        static let video = #"\.(mkv|mp4|avi|m4v|mov|ts|m2ts|wmv|webm|mpg)\b"#
+
+        init(_ said: String) {
+            let text = said.replacingOccurrences(of: "_", with: " ")
             func has(_ p: String) -> Bool { text.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
             lines = has(#"\b(2160p?|4k|uhd)\b"#) ? 2160 : has(#"\b1440p?\b"#) ? 1440 : has(#"\b(1080[pi]?|fhd)\b"#) ? 1080 : has(#"\b720p?\b"#) ? 720 : has(#"\b(576|480|360)p?\b"#) ? 480 : 0
             hdr = has(#"\b(dv|dovi|dolby[ .]?vision)\b"#) ? "Dolby Vision" : has(#"\bhdr10(\+|plus)"#) ? "HDR10+" : has(#"\bhdr"#) ? "HDR" : nil
@@ -64,8 +83,18 @@ struct Source: Identifiable, Equatable {
             imax = has(#"\bimax\b"#)
             if let r = text.range(of: "[👤👥🌱]\u{FE0F}?\\s*[0-9]+", options: .regularExpression) { seeds = Int(text[r].filter { $0.isASCII && $0.isNumber }) }
             slow = has("uncached|⏳|⬇|\\bdownload\\b|not ready")
+            dub = has("מדובב|דיבוב לעברית|דיבוב עברי|דובר עברית|heb(rew)?[ .-]?dub|dub(bed)?[ .-]?heb") && !has("(לא|אינו|ללא) (מדובב|דיבוב)")
+            if let r = text.range(of: #"[0-9]+([.,][0-9]+)?\s*(TB|GB|MB|GiB|MiB|ג["״]ב|מ["״]ב)(?![A-Za-z])"#, options: [.regularExpression, .caseInsensitive]) {
+                let s = text[r].lowercased(), n = Double(s.prefix { $0.isNumber || ".,".contains($0) }.replacingOccurrences(of: ",", with: ".")) ?? 0
+                bytes = n > 0 ? Int64(n * (s.contains("t") ? 1e12 : s.contains("g") || s.contains("ג") ? 1e9 : 1e6)) : nil
+            }
+            fake = lines == 0 && bytes == nil && !has(Self.video)
+                && has(#"❌|🚫|⛔|⚠|\b(error|failed|expired|invalid|unauthorized|forbidden|rate ?limit(ed)?|not (available|found|configured)|no (streams|results|sources)|unavailable|tutorial|guide|configure|install|subscribe|donate)\b|שגיאה|הדרכה|מדריך|לא נמצא|לא זמין|אין תוצאות|פג תוקף|הרשמה"#)
+            if dub { tongues.insert("he") }
+            // Words on the screen are not the sound.
+            let sound = text.replacingOccurrences(of: #"\b(hebrew|heb|english|eng|russian|rus|arabic)[ .-]?sub[a-z]*"#, with: "", options: [.regularExpression, .caseInsensitive])
             for (flag, code) in Self.flags where text.contains(flag) { tongues.insert(code) }
-            for (words, code) in Self.words where has("\\b(\(words))\\b") { tongues.insert(code) }
+            for (words, code) in Self.words where sound.range(of: "\\b(\(words))\\b", options: [.regularExpression, .caseInsensitive]) != nil { tongues.insert(code) }
             if has("\\p{Cyrillic}{3}") { tongues.insert("ru") }
             if has(#"\b(multi|dual)([ ._-]?audio)?\b"#) { tongues.insert("*") }
         }
@@ -81,7 +110,7 @@ struct Source: Identifiable, Equatable {
         let name = (filename ?? url.lastPathComponent).lowercased()
         return ["mp4", "m4v", "mov", "m3u8"].contains((name as NSString).pathExtension) || url.pathExtension.lowercased() == "m3u8"
     }
-    var sizeText: String? { size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }
+    var sizeText: String? { bytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }
 }
 
 /// The add-ons the owner put in, and what they answer. The app itself has none of its own.
@@ -94,17 +123,20 @@ final class AddonStore: ObservableObject {
         let id: String, address: String, name: String, version: String
         let resources: [Addon.Resource]
         let on: Bool
+        var manifest: String?
+        var role: AddonKind?
     }
 
     init() {
         guard let d = Vault.read(), let list = try? JSONDecoder().decode([Saved].self, from: d) else { return }
         addons = list.compactMap { s in
-            URL(string: s.address).map { Addon(id: s.id, address: $0, name: s.name, version: s.version, resources: s.resources, on: s.on) }
+            URL(string: s.address).map { Addon(id: s.id, address: $0, name: s.name, version: s.version, resources: s.resources, on: s.on, manifest: s.manifest, role: s.role) }
         }
+        if addons.contains(where: { $0.manifest == nil }) { Task { await refresh() } }
     }
 
     private func save() {
-        let list = addons.map { Saved(id: $0.id, address: $0.address.absoluteString, name: $0.name, version: $0.version, resources: $0.resources, on: $0.on) }
+        let list = addons.map { Saved(id: $0.id, address: $0.address.absoluteString, name: $0.name, version: $0.version, resources: $0.resources, on: $0.on, manifest: $0.manifest, role: $0.role) }
         if let d = try? JSONEncoder().encode(list) { Vault.write(d) }
     }
 
@@ -135,8 +167,8 @@ final class AddonStore: ObservableObject {
 
     func add(_ text: String) async throws {
         guard let url = Self.manifest(text) else { throw Trouble.address }
-        let new = try await Self.read(url)
-        if let i = addons.firstIndex(where: { $0.address == url }) { addons[i] = new } else { addons.append(new) }
+        var new = try await Self.read(url)
+        if let i = addons.firstIndex(where: { $0.address == url }) { new.role = addons[i].role; addons[i] = new } else { addons.append(new) }
         save()
     }
 
@@ -145,12 +177,14 @@ final class AddonStore: ObservableObject {
         for a in addons {
             guard var new = try? await Self.read(a.address), let i = addons.firstIndex(where: { $0.id == a.id }) else { continue }
             new.on = addons[i].on
+            new.role = addons[i].role
             addons[i] = new
         }
         save()
     }
 
     func toggle(_ a: Addon) { if let i = addons.firstIndex(where: { $0.id == a.id }) { addons[i].on.toggle(); save() } }
+    func call(_ a: Addon, _ role: AddonKind?) { if let i = addons.firstIndex(where: { $0.id == a.id }) { addons[i].role = role; save() } }
     func remove(at offsets: IndexSet) { addons.remove(atOffsets: offsets); save() }
     func move(from: IndexSet, to: Int) { addons.move(fromOffsets: from, toOffset: to); save() }
 
@@ -171,7 +205,7 @@ final class AddonStore: ObservableObject {
         }
         let mine = all.filter { ["stream", "subtitles"].contains($0.name) }
         guard !mine.isEmpty else { throw Trouble.empty }
-        return Addon(id: url.absoluteString, address: url, name: j["name"] as? String ?? url.host() ?? "תוסף", version: j["version"] as? String ?? "", resources: mine)
+        return Addon(id: url.absoluteString, address: url, name: j["name"] as? String ?? url.host() ?? "תוסף", version: j["version"] as? String ?? "", resources: mine, manifest: j["id"] as? String ?? "")
     }
 
     /// …/manifest.json → …/stream/movie/tt123.json, keeping what stands after the question mark.
@@ -188,18 +222,38 @@ final class AddonStore: ObservableObject {
 
     struct Answer { let addon: Addon; let sources: [Source]; let torrents: Int; let failed: Bool }
 
+    private var ahead: [String: (answer: Task<Answer, Never>, at: Date)] = [:]
+
+    /// Asks already now for the episode that comes next.
+    func warm(type: String, ids: [String]) {
+        ahead = ahead.filter { Date().timeIntervalSince($0.value.at) < 600 }
+        for a in addons where a.on {
+            guard let id = a.pick("stream", type: type, from: ids), ahead[a.id + "|" + id] == nil else { continue }
+            ahead[a.id + "|" + id] = (Task.detached { await Self.ask(a, type, id) }, Date())
+        }
+    }
+
+    nonisolated private static func ask(_ a: Addon, _ type: String, _ id: String) async -> Answer {
+        guard let url = address(a, ["stream", type, id]), let j = await json(url, wait: 45) else {
+            return Answer(addon: a, sources: [], torrents: 0, failed: true)
+        }
+        let list = j["streams"] as? [[String: Any]] ?? []
+        let good = list.enumerated().compactMap { source($0.element, a, $0.offset) }
+        return Answer(addon: a, sources: good, torrents: list.filter { $0["url"] == nil && $0["infoHash"] != nil }.count, failed: false)
+    }
+
     /// Every add-on is asked at once, and each answer is handed over as it comes. The order of a list is the add-on's own.
     func sources(type: String, ids: [String], each: @escaping @MainActor (Answer) -> Void) async {
         let asked = addons.filter(\.on).compactMap { a in a.pick("stream", type: type, from: ids).map { (a, $0) } }
         await withTaskGroup(of: Answer.self) { group in
             for (a, id) in asked {
+                let early = ahead.removeValue(forKey: a.id + "|" + id)
                 group.addTask {
-                    guard let url = Self.address(a, ["stream", type, id]), let j = await Self.json(url, wait: 45) else {
-                        return Answer(addon: a, sources: [], torrents: 0, failed: true)
+                    if let early, Date().timeIntervalSince(early.at) < 600 {
+                        let answer = await early.answer.value
+                        if !answer.sources.isEmpty { return answer }
                     }
-                    let list = j["streams"] as? [[String: Any]] ?? []
-                    let good = list.enumerated().compactMap { Self.source($0.element, a, $0.offset) }
-                    return Answer(addon: a, sources: good, torrents: list.filter { $0["url"] == nil && $0["infoHash"] != nil }.count, failed: false)
+                    return await Self.ask(a, type, id)
                 }
             }
             for await answer in group { if !Task.isCancelled { each(answer) } }
@@ -213,7 +267,7 @@ final class AddonStore: ObservableObject {
         let name = o["name"] as? String ?? a.name, detail = o["description"] as? String ?? o["title"] as? String ?? ""
         let file = hints["filename"] as? String
         let headers = (hints["proxyHeaders"] as? [String: Any])?["request"] as? [String: String] ?? [:]
-        return Source(id: a.id + "#\(n)", addon: a.name, url: url, headers: headers, title: name, detail: detail, filename: file,
+        return Source(id: a.id + "#\(n)", addon: a.name, from: a.id, kind: a.kind, url: url, headers: headers, title: name, detail: detail, filename: file,
                       size: (hints["videoSize"] as? NSNumber)?.int64Value, hash: hints["videoHash"] as? String, group: hints["bingeGroup"] as? String,
                       subtitles: outer(o["subtitles"], a.name), facts: .init([name, detail, file ?? ""].joined(separator: " ")))
     }

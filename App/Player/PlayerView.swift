@@ -747,7 +747,7 @@ private struct SourcesPanel: View {
                 ForEach(shown) { s in
                     Button {
                         Haptics.click()
-                        model.play(s, chosen: true)
+                        model.take(s)
                         done()
                     } label: { row(s) }
                 }
@@ -761,7 +761,7 @@ private struct SourcesPanel: View {
     private func row(_ s: Source) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                ForEach([s.facts.quality, s.facts.imax ? "IMAX" : nil, s.facts.hdr, s.facts.codec, s.facts.sound].compactMap { $0 }, id: \.self) { t in
+                ForEach([s.facts.dub ? "מדובב" : nil, s.facts.quality, s.facts.imax ? "IMAX" : nil, s.facts.hdr, s.facts.codec, s.facts.sound].compactMap { $0 }, id: \.self) { t in
                     Text(t).font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(.white.opacity(0.14)))
                 }
                 Spacer(minLength: 0)

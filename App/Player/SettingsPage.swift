@@ -55,6 +55,7 @@ struct SettingsPage: View {
                 }
                 Section("מקורות") {
                     Toggle("לבחור מקור לבד", isOn: $auto)
+                    NavigationLink("תעדוף מקורות חכם") { SmartPage() }
                     quality("הכי גבוה ב-Wi‑Fi", $most)
                     quality("הכי גבוה ברשת סלולרית", $mobile)
                 }
@@ -101,6 +102,61 @@ struct SettingsPage: View {
                 Haptics.strong()
             } catch { trouble = error.localizedDescription }
             busy = false
+        }
+    }
+}
+
+/// Which add-on comes first, for what, and how long to wait for it.
+private struct SmartPage: View {
+    @ObservedObject private var store = AddonStore.shared
+    @AppStorage("smartSources") private var smart = true
+    @AppStorage("smartWait") private var wait = 8
+    @AppStorage("preferImax") private var imax = true
+    @AppStorage(Prefs.leadKey(israeli: true, tv: false)) private var israeliFilm = AddonKind.telegram.rawValue
+    @AppStorage(Prefs.leadKey(israeli: true, tv: true)) private var israeliShow = AddonKind.telegram.rawValue
+    @AppStorage(Prefs.leadKey(israeli: false, tv: false)) private var film = AddonKind.collector.rawValue
+    @AppStorage(Prefs.leadKey(israeli: false, tv: true)) private var show = AddonKind.collector.rawValue
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("תעדוף מקורות חכם", isOn: $smart)
+            } footer: {
+                Text("קובע רק מה יתנגן לבד. ברשימת המקורות תמיד מופיע הכול. כשהוא כבוי, התוסף הראשון ברשימת התוספים קודם.")
+            }
+            if smart {
+                Section("מי קודם") {
+                    lead("סרט ישראלי", $israeliFilm)
+                    lead("סדרה ישראלית", $israeliShow)
+                    lead("סרט מחו״ל", $film)
+                    lead("סדרה מחו״ל", $show)
+                }
+                Section {
+                    Stepper("המתנה: \(wait) שניות", value: $wait, in: 2...30)
+                } footer: {
+                    Text("כמה זמן לחכות לתוסף המועדף לפני שעוברים לגיבוי. אם הוא עונה קודם, הסרט מתחיל מיד.")
+                }
+                Section {
+                    ForEach(store.addons.filter { a in a.resources.contains { $0.name == "stream" } }) { a in
+                        Picker(a.name, selection: Binding(get: { a.role }, set: { store.call(a, $0) })) {
+                            Text("זיהוי אוטומטי").tag(AddonKind?.none)
+                            ForEach(AddonKind.allCases, id: \.self) { Text($0.name).tag(AddonKind?.some($0)) }
+                        }
+                        if a.role == nil { LabeledContent("זוהה בתור", value: a.kind.name).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                } header: { Text("איזה תוסף הוא מה") }
+            }
+            Section {
+                Toggle("להעדיף IMAX באותה איכות", isOn: $imax)
+            }
+        }
+        .navigationTitle("תעדוף מקורות חכם")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func lead(_ title: String, _ value: Binding<String>) -> some View {
+        Picker(title, selection: value) {
+            ForEach([AddonKind.collector, .telegram], id: \.self) { Text($0.name).tag($0.rawValue) }
         }
     }
 }

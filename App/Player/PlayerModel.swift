@@ -84,12 +84,22 @@ final class PlayerModel: ObservableObject {
     private var stalls: [Date] = []
     private var measured = 0
     private var told = Date.distantPast
-    private static var heavy: (rate: Double, at: Date)?         // bytes a second that the network couldn't carry
+    private static var heavy: (rate: Double, kind: AddonKind, at: Date)?         // bytes a second that the network couldn't carry
     private var failed = Set<String>()
     private var apart = Set<String>()           // sources that Apple's player refused
     private var group: String?                  // the release that played last
     private var original = ""                   // the language the film was made in
     private var minutes: Int?                   // how long it should be
+    private var names: [String] = []            // how the film is called, in every language that is known
+    private var israeli = false                 // made in Israel, also together with others
+    private var root: [String] = []             // the ids without the episode
+    private var unanswered = Set<String>()      // add-ons
+    private var late = false                    // the preferred add-on had its time
+    private var patience: Task<Void, Never>?
+    private var hand: (from: String, dub: Bool)?    // what was chosen by hand, for the episodes that follow
+    private var held: Double?                   // where to go on once a source is found
+    private var warmed = false
+    private static var facts: [String: [String: Any]] = [:]     // what TMDB said, so that the next episode doesn't ask again
     private var notices = 0                     // sources that gave a short clip with a message
     private var foreign: Source?                // plays, but only dubbed; for when there is nothing better
     private var ownChoice = false               // this source was chosen by hand
@@ -128,7 +138,12 @@ final class PlayerModel: ObservableObject {
 
     private func open(choose: Bool) {
         work?.cancel()
+        patience?.cancel()
         stage = .looking
+        unanswered = []
+        late = false
+        held = nil
+        warmed = false
         sources = []
         failed = []
         tried = 0
@@ -158,32 +173,63 @@ final class PlayerModel: ObservableObject {
                 if !Task.isCancelled { stage = .trouble("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.") }
                 return
             }
-            let tail = episode.map { ":\($0.season):\($0.number)" } ?? ""
-            ids = [imdb.hasPrefix("tt") ? imdb + tail : nil, match.tmdb.map { "tmdb:\($0)" + tail }].compactMap { $0 }
+            root = [imdb.hasPrefix("tt") ? imdb : nil, match.tmdb.map { "tmdb:\($0)" }].compactMap { $0 }
+            ids = numbers(episode)
             if let e = episode { Task { next = await after(e) } }
-            let asked = AddonStore.shared.addons.filter { $0.on && $0.pick("stream", type: type, from: ids) != nil }.map(\.id), first = asked.first
-            pending = asked.count
+            unanswered = Set(AddonStore.shared.addons.filter { $0.on && $0.pick("stream", type: type, from: ids) != nil }.map(\.id))
+            pending = unanswered.count
+            if !choose { bePatient() }
             var torrents = 0, silent: [String] = [], answers: [String: [Source]] = [:]
             let order = AddonStore.shared.addons.map(\.id)
             await AddonStore.shared.sources(type: type, ids: ids) { [weak self] a in
                 guard let self, !Task.isCancelled else { return }
                 pending -= 1
+                unanswered.remove(a.addon.id)
                 torrents += a.torrents
                 if a.failed { silent.append(a.addon.name) }
-                answers[a.addon.id] = a.sources
+                answers[a.addon.id] = a.addon.kind == .telegram ? judged(a.sources) : a.sources
                 sources = order.flatMap { answers[$0] ?? [] }
                 if choose { if !sources.isEmpty && stage == .looking { stage = .choosing } }
-                // The first add-on of the list is the owner's favourite: once it answered there is nothing to wait for.
-                else if stage == .looking, let first,
-                        answers[first]?.isEmpty == false, let s = best() { play(s) }
+                // What comes after a source began to play only joins the list.
+                else if stage == .looking, let s = best() { play(s, from: held) }
             }
             guard !Task.isCancelled, stage == .looking else { return }
             pending = 0
-            if let s = best() { play(s) } else {
+            unanswered = []
+            if let s = best() { play(s, from: held) } else {
                 stage = .trouble(!silent.isEmpty ? "אין תשובה מ-\(silent.joined(separator: ", "))"
                                  : torrents > 0 ? "יש רק מקורות טורנט, והם לא נתמכים" : "לא נמצאו מקורות")
             }
         }
+    }
+
+    private func numbers(_ e: Episode?) -> [String] { root.map { r in r + (e.map { ":\($0.season):\($0.number)" } ?? "") } }
+
+    /// The preferred add-on has so long to answer. After that whatever there is may play.
+    private func bePatient() {
+        guard Prefs.smart else { return }
+        patience = Task {
+            try? await Task.sleep(nanoseconds: UInt64(Prefs.patience * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            late = true
+            if stage == .looking, let s = best() { play(s, from: held) }
+        }
+    }
+
+    /// Telegram is searched by name, so another film or episode may come up. The right one first, and of it the best picture.
+    private func judged(_ list: [Source]) -> [Source] {
+        Naming.ordered(list.map { s in
+            var s = s
+            s.verdict = Naming.check(s.file, names: names, year: match.year.flatMap { Int($0.prefix(4)) }, season: episode?.season, episode: episode?.number)
+            return s
+        })
+    }
+
+    /// By hand. The same add-on, and the same kind of sound, goes on in the next episodes.
+    func take(_ s: Source) {
+        hand = (s.from, s.facts.dub)
+        patience?.cancel()
+        play(s, chosen: true)
     }
 
     func again() { open(choose: false) }
@@ -195,11 +241,19 @@ final class PlayerModel: ObservableObject {
         return await Episodes.load(show: id, season: at.season)?.first { $0.number == at.number } ?? at
     }
 
+    private func known(_ path: String) async -> [String: Any]? {
+        if let d = Self.facts[path] { return d }
+        let d = await TMDB.get(path)
+        if Self.facts.count > 60 { Self.facts = [:] }
+        Self.facts[path] = d
+        return d
+    }
+
     private func number() async -> String? {
         if let i = match.imdb { return i }
         guard let id = match.tmdb else { return nil }
         for _ in 0..<2 {
-            if let d = await TMDB.get("/\(isTV ? "tv" : "movie")/\(id)/external_ids") { return d["imdb_id"] as? String ?? "tmdb" }
+            if let d = await known("/\(isTV ? "tv" : "movie")/\(id)/external_ids") { return d["imdb_id"] as? String ?? "tmdb" }
         }
         return nil
     }
@@ -208,10 +262,15 @@ final class PlayerModel: ObservableObject {
     private func about() async {
         minutes = episode?.minutes
         original = ""
-        guard let id = match.tmdb, let d = await TMDB.get("/\(isTV ? "tv" : "movie")/\(id)") else { return }
+        israeli = false
+        names = [match.title]
+        guard let id = match.tmdb, let d = await known("/\(isTV ? "tv" : "movie")/\(id)") else { return }
         if minutes == nil { minutes = d["runtime"] as? Int ?? (d["episode_run_time"] as? [Int])?.first }
         if minutes ?? 0 < 1 { minutes = nil }
         original = Language.plain(d["original_language"] as? String ?? "")
+        names += ["title", "name", "original_title", "original_name"].compactMap { d[$0] as? String }
+        let countries = (d["origin_country"] as? [String] ?? []) + (d["production_countries"] as? [[String: Any]] ?? []).compactMap { $0["iso_3166_1"] as? String }
+        israeli = countries.contains("IL")
         if isTV { seasons = Episodes.seasons(in: d) }
     }
 
@@ -227,58 +286,80 @@ final class PlayerModel: ObservableObject {
         return n.aired ? n : nil
     }
 
-    /// The add-ons already put their lists in order. From them: the same release as the last episode, else the first that isn't too large for this network.
-    private func best() -> Source? {
-        let left = sources.filter { !failed.contains($0.id) }
-        let most = NetState.shared.mobile ? min(Prefs.most, Prefs.mostMobile) : Prefs.most
-        // What its own text says is dubbed, or still on its way to the server, waits for last.
-        func dubbed(_ s: Source) -> Bool {
-            Prefs.original && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
-        }
-        let good = left.filter { !$0.facts.slow && !dubbed($0) }
-        let fit = good.filter(fits)
-        // Nothing is light enough: the lightest stops the least.
-        if fit.isEmpty, let s = good.min(by: { (rate($0) ?? .infinity) < (rate($1) ?? .infinity) }) { return s }
-        for pool in [fit, left.filter { !dubbed($0) }, left] {
-            if let group, let s = pool.first(where: { $0.group == group }) { return s }
-            if let s = Self.finest(pool, most: most) { return s }
-        }
-        return nil
+    private var steps: [Step] {
+        Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: RuleBook.shared[match], israeli: israeli, tv: isTV, hand: hand)
+    }
+    /// The owner asked for the Hebrew dub of this one.
+    private func wanted(_ s: Source) -> Bool { s.facts.dub && (hand?.dub == true || (Prefs.smart && RuleBook.shared[match] == .dub)) }
+    /// Its own text says that it has only another language.
+    private func otherSound(_ s: Source) -> Bool {
+        Prefs.original && !wanted(s) && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
     }
 
-    /// The sharpest that is allowed; of those an IMAX version, which has more of the picture; of those the first in the add-ons' own order.
-    private static func finest(_ list: [Source], most: Int) -> Source? {
-        let allowed = list.filter { $0.facts.lines <= most }
-        return (allowed.isEmpty ? list : allowed).enumerated().max { a, b in
+    /// The next source to play, or none as long as it is worth waiting for a better add-on.
+    private func best() -> Source? {
+        let steps = steps, tired = tired
+        let waits = stage == .looking && !late
+        for s in steps {
+            if let found = pick(s, without: tired) { return found }
+            if waits && !s.from.isDisjoint(with: unanswered) { return nil }
+        }
+        guard unanswered.isEmpty else { return nil }
+        for s in steps { if let found = pick(s) { return found } }
+        // What is still on its way to the server, or speaks another language, waits for last.
+        for s in steps { if let found = pick(s, last: true) { return found } }
+        return nil
+    }
+    /// Add-ons of which three sources failed. The others get their turn.
+    private var tired: Set<String> {
+        Set(Dictionary(grouping: sources.filter { failed.contains($0.id) }, by: \.from).filter { $0.value.count >= 3 }.keys)
+    }
+
+    /// Inside one step the order is the add-on's own (Telegram's was made here): the same release as the last episode, else the first that this network can carry.
+    private func pick(_ step: Step, without: Set<String> = [], last: Bool = false) -> Source? {
+        let most = NetState.shared.mobile ? min(Prefs.most, Prefs.mostMobile) : Prefs.most
+        let all = sources.filter { s in
+            step.from.contains(s.from) && !without.contains(s.from) && !failed.contains(s.id) && !s.facts.fake && s.verdict != .wrong
+                && (!step.dub || s.facts.dub) && (last || (!s.facts.slow && !otherSound(s)))
+        }
+        let allowed = all.filter { $0.facts.lines <= most }, list = allowed.isEmpty ? all : allowed, light = list.filter(fits)
+        // Nothing is light enough: the lightest stops the least.
+        guard !light.isEmpty else { return list.min { (rate($0) ?? .infinity) < (rate($1) ?? .infinity) } }
+        if let group, let s = light.first(where: { $0.group == group && $0.verdict == light[0].verdict }) { return s }
+        let first = light[0]
+        if Prefs.imax, !first.facts.imax, let i = light.first(where: { $0.facts.imax && $0.facts.lines == first.facts.lines && $0.verdict == first.verdict }) { return i }
+        return first
+    }
+
+    private static func finest(_ list: [Source]) -> Source? {
+        list.enumerated().max { a, b in
             (a.element.facts.lines, a.element.facts.imax ? 1 : 0, -a.offset) < (b.element.facts.lines, b.element.facts.imax ? 1 : 0, -b.offset)
         }?.element
     }
 
-    /// What this network was seen to carry, on Wi-Fi and outside it apart. Kept for a day.
-    private static var carries: Double? {
-        get {
-            let d = UserDefaults.standard, k = NetState.shared.mobile ? "carries.mobile" : "carries.wifi"
-            guard let at = d.object(forKey: k + ".at") as? Date, Date().timeIntervalSince(at) < 86400 else { return nil }
-            return d.object(forKey: k) as? Double
-        }
-        set {
-            let d = UserDefaults.standard, k = NetState.shared.mobile ? "carries.mobile" : "carries.wifi"
-            d.set(newValue, forKey: k)
-            d.set(Date(), forKey: k + ".at")
-        }
+    /// What was seen to come through, on Wi-Fi and outside it apart, and from each kind of add-on: Telegram may be the slow one, not the network. Kept for a day.
+    private static func carries(_ k: AddonKind) -> Double? {
+        let d = UserDefaults.standard, k = (NetState.shared.mobile ? "carries.mobile." : "carries.wifi.") + k.rawValue
+        guard let at = d.object(forKey: k + ".at") as? Date, Date().timeIntervalSince(at) < 86400 else { return nil }
+        return d.object(forKey: k) as? Double
+    }
+    private static func carried(_ v: Double, _ k: AddonKind) {
+        let d = UserDefaults.standard, k = (NetState.shared.mobile ? "carries.mobile." : "carries.wifi.") + k.rawValue
+        d.set(v, forKey: k)
+        d.set(Date(), forKey: k + ".at")
     }
     /// It will play without stopping, as far as is known. A film isn't even: its busy parts take more than its average.
     private func fits(_ s: Source) -> Bool {
         guard !tooHeavy(s) else { return false }
-        guard let r = rate(s), let c = Self.carries else { return true }
+        guard let r = rate(s), let c = Self.carries(s.kind) else { return true }
         return r * 1.35 < c
     }
     private func came(_ v: Double) {
         clock.speed = clock.speed == 0 ? v : clock.speed * 0.7 + v * 0.3
         measured += 1
-        guard measured >= 8, Date().timeIntervalSince(told) > 10 else { return }
+        guard let k = source?.kind, measured >= 8, Date().timeIntervalSince(told) > 10 else { return }
         told = Date()
-        Self.carries = Self.carries.map { $0 * 0.6 + clock.speed * 0.4 } ?? clock.speed
+        Self.carried(Self.carries(k).map { $0 * 0.6 + clock.speed * 0.4 } ?? clock.speed, k)
     }
     /// 0: it will stop, 1: just enough, 2: more than enough.
     var health: Int {
@@ -288,11 +369,11 @@ final class PlayerModel: ObservableObject {
 
     private func rate(_ s: Source) -> Double? {
         let seconds = length > 0 && s == source ? length : Double(minutes ?? (isTV ? 45 : 110)) * 60
-        return s.size.flatMap { seconds > 0 ? Double($0) / seconds : nil }
+        return s.bytes.flatMap { seconds > 0 ? Double($0) / seconds : nil }
     }
     /// For a while after a source kept stopping, others as large are not the first choice.
     private func tooHeavy(_ s: Source) -> Bool {
-        guard let h = Self.heavy, Date().timeIntervalSince(h.at) < 1200, let r = rate(s) else { return false }
+        guard let h = Self.heavy, h.kind == s.kind, Date().timeIntervalSince(h.at) < 1200, let r = rate(s) else { return false }
         return r > h.rate * 0.7
     }
 
@@ -304,9 +385,15 @@ final class PlayerModel: ObservableObject {
         stalls = []
         let now = rate(s) ?? 0, most = speed > 50_000 ? min(now * 0.7, speed * 0.85) : now * 0.6
         guard now > 0 else { return say("הרשת איטית למקור הזה") }
-        Self.heavy = (now, Date())
-        let lighter = sources.filter { !failed.contains($0.id) && !$0.facts.slow && $0 != s && (rate($0) ?? .infinity) < now * 0.75 }
-        guard let n = Self.finest(lighter.filter { (rate($0) ?? .infinity) <= most }, most: Prefs.most) ?? lighter.min(by: { (rate($0) ?? 0) < (rate($1) ?? 0) }) else { return say("הרשת איטית למקור הזה, ואין קל יותר") }
+        Self.heavy = (now, s.kind, Date())
+        // A dub stays a dub, and what was chosen by hand stays with its add-on.
+        let lighter = sources.filter { o in
+            !failed.contains(o.id) && !o.facts.slow && !o.facts.fake && o.verdict != .wrong && !otherSound(o) && o != s && (rate(o) ?? .infinity) < now * 0.75
+                && (!wanted(s) || o.facts.dub) && (!ownChoice || (o.from == s.from && o.facts.dub == s.facts.dub))
+        }
+        let light = lighter.filter { (rate($0) ?? .infinity) <= most }
+        guard let n = steps.lazy.compactMap({ step in Self.finest(light.filter { step.from.contains($0.from) && (!step.dub || $0.facts.dub) }) }).first
+                ?? lighter.min(by: { (rate($0) ?? 0) < (rate($1) ?? 0) }) else { return say("הרשת איטית למקור הזה, ואין קל יותר") }
         say("הרשת איטית למקור הזה, עובר לקל יותר")
         play(n, from: clock.time)
     }
@@ -330,6 +417,7 @@ final class PlayerModel: ObservableObject {
         fitter?.cancel()
         fitting = .idle
         length = 0
+        held = nil
         source = s
         stage = .starting
         waiting = true
@@ -345,7 +433,7 @@ final class PlayerModel: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         UIApplication.shared.isIdleTimerDisabled = true
         engine?.tell = { [weak self] e in self?.heard(e) }
-        (engine as? MPVEngine)?.prefer(Prefs.original ? original : "")
+        (engine as? MPVEngine)?.prefer(wanted(s) ? "he" : Prefs.original ? original : "")
         engine?.load(s.url, headers: s.headers, at: at)
         engine?.speed(rate)
         engine?.fill(filled)
@@ -390,6 +478,13 @@ final class PlayerModel: ObservableObject {
         if failed.count - notices < 6, notices < 12, let n = best() {
             say(saying)
             play(n, from: at)
+        } else if !unanswered.isEmpty, failed.count - notices < 6 {
+            // An add-on is still looking: its answer goes on from here.
+            engine?.stop()
+            engine = nil
+            stage = .looking
+            late = true
+            held = at
         } else if let f = foreign {
             foreign = nil
             say("לא נמצא מקור עם השמע המקורי")
@@ -413,6 +508,11 @@ final class PlayerModel: ObservableObject {
 
     /// The film speaks its own language. A source that has only another one is left, unless the owner chose it.
     private func hearOriginal() {
+        if !soundSet, let s = source, wanted(s), tracks.contains(where: { $0.kind == .audio }) {
+            soundSet = true
+            if let t = tracks.first(where: { $0.kind == .audio && $0.language == "he" }), !t.on { engine?.pick(t, kind: .audio); mark(t.id, .audio) }
+            return
+        }
         guard Prefs.original, !original.isEmpty, !soundSet else { return }
         let all = tracks.filter { $0.kind == .audio }
         guard !all.isEmpty else { return }
@@ -481,6 +581,10 @@ final class PlayerModel: ObservableObject {
             guardian?.cancel()
         }
         clock.time = t
+        if !warmed, Prefs.next, let n = next, length > 300, length - t < 150 {
+            warmed = true
+            AddonStore.shared.warm(type: type, ids: numbers(n))
+        }
         if picked != nil {
             let now = SubtitleFile.at(t - delay, in: cues)
             if now != clock.words {
@@ -667,6 +771,12 @@ final class PlayerModel: ObservableObject {
     private func choose() {
         let want = Prefs.language
         guard !chosenWords, !want.isEmpty else { return }
+        // A Hebrew dub needs no Hebrew words under it.
+        if let s = source, wanted(s), want == "he" {
+            engine?.pick(nil, kind: .subtitle)
+            mark(nil, .subtitle)
+            return own(nil)
+        }
         if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == want }) {
             if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
             own(nil)
@@ -766,6 +876,7 @@ final class PlayerModel: ObservableObject {
     func close() {
         keep()
         work?.cancel()
+        patience?.cancel()
         guardian?.cancel()
         words?.cancel()
         fitter?.cancel()
