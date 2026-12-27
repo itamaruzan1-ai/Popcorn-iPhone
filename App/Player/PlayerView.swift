@@ -158,7 +158,7 @@ struct PlayerPage: View {
         .onChange(of: model.paused) { _, on in if on { withAnimation { shown = true } } else { rest() } }
         .onChange(of: model.stage) { _, s in
             if s == .choosing { sheet = .sources }
-            if s == .on { rest() } else { curtain = true }
+            if s == .on { rest() } else { curtain = true; if menu != nil { sheet = nil } }
         }
     }
 
@@ -918,12 +918,25 @@ private struct MenuLine: View { var body: some View { Rectangle().fill(.white.op
 
 private struct SoundMenu: View {
     @ObservedObject var model: PlayerModel
+    private func said(_ s: Source?) -> String {
+        guard let s else { return "" }
+        return [s.facts.quality, s.sizeText, s.kind == .telegram ? "מטלגרם" : s.addon].compactMap { $0 }.joined(separator: " · ")
+    }
     var body: some View {
         MenuBox {
             MenuTitle(text: "קול")
             let sounds = model.tracks.filter { $0.kind == .audio }
             if sounds.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
             ForEach(sounds) { t in MenuRow(name: Language.name(t.language), more: t.name, on: t.on) { model.pick(t) } }
+            // Only where there really is one.
+            if model.isDubbed {
+                MenuLine()
+                MenuRow(name: "דיבוב לעברית", more: said(model.source), on: true) {}
+                MenuRow(name: "חזרה לשמע המקורי") { model.playUndubbed() }
+            } else if let d = model.dubbed {
+                MenuLine()
+                MenuRow(name: "דיבוב לעברית", more: said(d)) { model.playDubbed() }
+            }
         }
     }
 }

@@ -248,6 +248,33 @@ final class PlayerModel: ObservableObject {
         play(s, chosen: true)
     }
 
+    // MARK: the Hebrew dub
+
+    private var undubbed: Source?               // what played before the dub, to go back to
+    var isDubbed: Bool { source?.facts.dub == true }
+    /// The best dubbed file of exactly this film or episode, by the same rules as the automatic choice. Only when its own name says so,
+    /// and never for what was made in Hebrew.
+    var dubbed: Source? {
+        guard original != "he" else { return nil }
+        let telegram = Set(AddonStore.shared.addons.filter { $0.on && $0.kind == .telegram && checked.contains($0.id) }.map(\.id))
+        return telegram.isEmpty ? nil : pick(Step(from: telegram, dub: true), sure: true)
+    }
+    /// From the same minute. The next episodes go on in Hebrew too.
+    func playDubbed() {
+        guard !isDubbed, let s = dubbed else { return }
+        undubbed = source
+        say("עובר לדיבוב בעברית")
+        take(s)
+    }
+    func playUndubbed() {
+        guard isDubbed else { return }
+        let there = undubbed.flatMap { u in sources.first { $0.id == u.id && !failed.contains($0.id) } }
+        let plan = Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: .auto, israeli: israeli, tv: isTV, hand: nil)
+        guard let s = there ?? plan.lazy.compactMap({ self.pick($0, dubs: false) }).first else { return say("לא נמצא מקור עם השמע המקורי") }
+        say("חוזר לשמע המקורי")
+        take(s)
+    }
+
     func again() { open(choose: false) }
 
     /// The episode to go on with: the one that was stopped, or the one opened last, or the first.
@@ -333,11 +360,11 @@ final class PlayerModel: ObservableObject {
     }
 
     /// Inside one step the order is the add-on's own (Telegram's was made here): the same release as the last episode, else the first that this network can carry.
-    private func pick(_ step: Step, without: Set<String> = [], last: Bool = false) -> Source? {
+    private func pick(_ step: Step, without: Set<String> = [], last: Bool = false, sure: Bool = false, dubs: Bool = true) -> Source? {
         let most = NetState.shared.mobile ? min(Prefs.most, Prefs.mostMobile) : Prefs.most
         let all = sources.filter { s in
             step.from.contains(s.from) && !without.contains(s.from) && !failed.contains(s.id) && !s.facts.fake && s.verdict != .wrong
-                && (!step.dub || s.facts.dub) && (last || (!s.facts.slow && !otherSound(s)))
+                && (!step.dub || s.facts.dub) && (dubs || !s.facts.dub) && (!sure || s.verdict == .right) && (last || (!s.facts.slow && (step.dub || !otherSound(s))))
         }
         let allowed = all.filter { $0.facts.lines <= most }, list = allowed.isEmpty ? all : allowed, light = list.filter(fits)
         // Nothing is light enough: the lightest stops the least.
