@@ -44,8 +44,8 @@ struct VolumeKnob: UIViewRepresentable {
         set { slider?.setValue(min(1, max(0, newValue)), animated: false); slider?.sendActions(for: .valueChanged) }
     }
     func makeUIView(context: Context) -> MPVolumeView {
-        let v = MPVolumeView(frame: CGRect(x: -400, y: -400, width: 100, height: 40))
-        v.alpha = 0.02
+        let v = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
+        v.isUserInteractionEnabled = false
         Self.slider = v.subviews.compactMap { $0 as? UISlider }.first
         return v
     }

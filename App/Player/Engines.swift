@@ -185,6 +185,7 @@ private final class MPVCore: @unchecked Sendable {
     private let tell: @Sendable (EngineEvent) -> Void
     private var sent = -1.0
     private var loaded = false
+    private var sizes = 0
 
     init(_ layer: VideoLayer, tell: @escaping @Sendable (EngineEvent) -> Void) {
         self.layer = layer
@@ -219,12 +220,13 @@ private final class MPVCore: @unchecked Sendable {
 
     private func wake() { queue.async { self.read() } }
 
-    func command(_ args: [String]) {
+    /// `later`: it takes a while, and nothing should wait for it.
+    func command(_ args: [String], later: Bool = false) {
         queue.async {
             guard let m = self.mpv else { return }
             var c: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
             c.append(nil)
-            mpv_command(m, &c)
+            if later { mpv_command_async(m, 0, &c) } else { mpv_command(m, &c) }
             for p in c { free(UnsafeMutablePointer(mutating: p)) }
         }
     }
@@ -297,6 +299,26 @@ private final class MPVCore: @unchecked Sendable {
         }
     }
 
+    /// mpv for the iPhone reads the size of the screen only when the shape of the picture changes. After a turn it is given a shape
+    /// a hair wider, and then its own again. If that didn't help, the picture is switched off and on.
+    func resized(_ width: Int) {
+        queue.async {
+            self.sizes += 1
+            let mine = self.sizes
+            guard self.loaded, let m = self.mpv, let shape = Double(self.text(m, "video-params/aspect") ?? ""), shape > 0 else { return }
+            mpv_set_property_string(m, "video-aspect-override", String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), shape * 1.003))
+            self.queue.asyncAfter(deadline: .now() + 0.3) {
+                guard let m = self.mpv else { return }
+                mpv_set_property_string(m, "video-aspect-override", "no")
+                self.queue.asyncAfter(deadline: .now() + 0.5) {
+                    guard mine == self.sizes, let m = self.mpv, let now = Int(self.text(m, "osd-width") ?? ""), now > 0, abs(now - width) > 2 else { return }
+                    mpv_set_property_string(m, "vid", "no")
+                    mpv_set_property_string(m, "vid", "auto")
+                }
+            }
+        }
+    }
+
     /// The layer has to live until mpv let go of it, so this object, which holds it, stays until then.
     func quit() {
         queue.async {
@@ -312,6 +334,8 @@ private final class MPVCore: @unchecked Sendable {
 final class MPVEngine: PlayerEngine {
     private final class Surface: UIView {
         let video = VideoLayer()
+        var resized: (CGSize) -> Void = { _ in }
+        private var told = CGSize.zero
         override init(frame: CGRect) {
             super.init(frame: frame)
             backgroundColor = .black
@@ -327,6 +351,11 @@ final class MPVEngine: PlayerEngine {
             CATransaction.setDisableActions(true)
             video.frame = bounds
             CATransaction.commit()
+            let k = video.contentsScale, size = CGSize(width: (bounds.width * k).rounded(), height: (bounds.height * k).rounded())
+            guard size.width > 1, size.height > 1, size != told else { return }
+            told = size
+            video.drawableSize = size
+            resized(size)
         }
     }
     private let surface = Surface(frame: UIScreen.main.bounds)
@@ -337,7 +366,11 @@ final class MPVEngine: PlayerEngine {
 
     init() {
         core = MPVCore(surface.video) { [weak self] e in Task { @MainActor in self?.tell?(e) } }
+        surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)) }
     }
+
+    /// mpv reads and shows this file by itself.
+    func add(_ subtitle: URL) { core?.command(["sub-add", subtitle.absoluteString, "select"], later: true) }
 
     func load(_ url: URL, headers: [String: String], at: Double) { core?.load(url.absoluteString, headers: headers, at: at) }
     func play() { core?.set("pause", "no") }

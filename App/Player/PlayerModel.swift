@@ -65,6 +65,7 @@ final class PlayerModel: ObservableObject {
     private var guardian: Task<Void, Never>?
     private var words: Task<Void, Never>?
     private var chosenWords = false             // by hand: nothing is chosen instead
+    @Published private(set) var broken: [String: String] = [:]      // files of words that didn't open, and why
     private var goal: Double?                   // where a seek is on its way to
     private var goalSet = Date()
     private var last = Date()
@@ -95,6 +96,7 @@ final class PlayerModel: ObservableObject {
         cues = []
         next = nil
         chosenWords = false
+        broken = [:]
         clock.words = ""
         work = Task {
             guard AddonStore.shared.addons.contains(where: \.on) else {
@@ -335,10 +337,22 @@ final class PlayerModel: ObservableObject {
         clock.words = ""
         guard let s else { return }
         Task {
-            let c = await SubtitleFile.load(s.url)
+            let r = await SubtitleFile.load(s.url)
             guard picked == s else { return }
-            if c.isEmpty { say("הכתוביות האלה לא נטענו") }
-            cues = c
+            cues = r.cues
+            guard let trouble = r.trouble else { return }
+            broken[s.id] = trouble
+            picked = nil
+            // Another file in the same language, a few times.
+            if !chosenWords, broken.count < 6, let n = outer.first(where: { $0.language == s.language && broken[$0.id] == nil }) { return own(n) }
+            // mpv knows more kinds of files.
+            if let m = engine as? MPVEngine {
+                let had = tracks.filter { $0.kind == .subtitle }.count
+                m.add(s.url)
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if tracks.filter({ $0.kind == .subtitle }).count > had || picked != nil { return }
+            }
+            say("הכתוביות לא נטענו: \(trouble)")
         }
     }
 
@@ -349,7 +363,7 @@ final class PlayerModel: ObservableObject {
         if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == want }) {
             if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
             own(nil)
-        } else if picked == nil, let s = outer.first(where: { $0.language == want }) {
+        } else if picked == nil, let s = outer.first(where: { $0.language == want && broken[$0.id] == nil }) {
             engine?.pick(nil, kind: .subtitle)
             mark(nil, .subtitle)
             own(s)

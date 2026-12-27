@@ -32,11 +32,53 @@ struct Cue: Equatable {
 
 /// Reads SRT, VTT and ASS. Hebrew files from before Unicode are recognised too.
 enum SubtitleFile {
-    static func load(_ url: URL) async -> [Cue] {
-        guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 25)),
-              ((r as? HTTPURLResponse)?.statusCode ?? 200) == 200, d.count < 8_000_000 else { return [] }
-        return await Task.detached { parse(text(d)) }.value
+    /// The words, or why there are none.
+    static func load(_ url: URL) async -> (cues: [Cue], trouble: String?) {
+        var trouble = "אין תשובה מהשרת"
+        // Some servers answer only to a browser.
+        for agent in [nil, "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"] {
+            var r = URLRequest(url: url, timeoutInterval: 25)
+            if let agent { r.setValue(agent, forHTTPHeaderField: "User-Agent") }
+            guard let (d, resp) = try? await URLSession.shared.data(for: r) else { continue }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            guard (200..<300).contains(code) else { trouble = "השרת ענה \(code)"; continue }
+            guard !d.isEmpty, d.count < 12_000_000 else { trouble = "הקובץ ריק"; continue }
+            let cues = await Task.detached { parse(text(opened(d))) }.value
+            if !cues.isEmpty { return (cues, nil) }
+            trouble = d.starts(with: Array("<".utf8)) || d.starts(with: Array("{\"".utf8)) ? "השרת לא החזיר קובץ כתוביות" : "סוג קובץ לא מוכר"
+        }
+        return ([], trouble)
     }
+
+    /// Subtitles often come packed.
+    static func opened(_ d: Data) -> Data {
+        let b = [UInt8](d)
+        if b.count > 18, b[0] == 0x1F, b[1] == 0x8B {
+            var i = 10
+            if b[3] & 4 != 0 { i += 2 + Int(b[10]) + Int(b[11]) << 8 }
+            for bit in [UInt8(8), 16] where b[3] & bit != 0 { while i < b.count, b[i] != 0 { i += 1 }; i += 1 }
+            if b[3] & 2 != 0 { i += 2 }
+            return i < b.count - 8 ? inflated(Data(b[i..<(b.count - 8)])) ?? d : d
+        }
+        guard b.count > 22, b[0] == 0x50, b[1] == 0x4B else { return d }
+        func n(_ at: Int, _ size: Int) -> Int { at + size <= b.count ? (0..<size).reduce(0) { $0 | Int(b[at + $1]) << (8 * $1) } : 0 }
+        // The list at the end of the archive knows the true sizes.
+        guard let end = stride(from: b.count - 22, through: max(0, b.count - 66000), by: -1).first(where: { n($0, 4) == 0x06054B50 }) else { return d }
+        var at = n(end + 16, 4)
+        for _ in 0..<min(200, n(end + 10, 2)) where n(at, 4) == 0x02014B50 {
+            let method = n(at + 10, 2), size = n(at + 20, 4), long = n(at + 28, 2), head = n(at + 42, 4)
+            let name = at + 46 + long <= b.count ? String(decoding: b[(at + 46)..<(at + 46 + long)], as: UTF8.self).lowercased() : ""
+            at += 46 + long + n(at + 30, 2) + n(at + 32, 2)
+            guard ["srt", "vtt", "ass", "ssa", "sub"].contains((name as NSString).pathExtension) else { continue }
+            let from = head + 30 + n(head + 26, 2) + n(head + 28, 2)
+            guard size > 0, from + size <= b.count else { continue }
+            let part = Data(b[from..<(from + size)])
+            if method == 0 { return part }
+            if method == 8, let out = inflated(part) { return out }
+        }
+        return d
+    }
+    private static func inflated(_ d: Data) -> Data? { try? (d as NSData).decompressed(using: .zlib) as Data }
 
     static func text(_ d: Data) -> String {
         if d.starts(with: [0xFF, 0xFE]) || d.starts(with: [0xFE, 0xFF]), let s = String(data: d, encoding: .utf16) { return s }
@@ -47,7 +89,7 @@ enum SubtitleFile {
 
     static func parse(_ raw: String) -> [Cue] {
         let s = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        let cues = s.contains("[Events]") ? ass(s) : srt(s)
+        let cues = s.contains("[Events]") ? ass(s) : s.contains("-->") ? srt(s) : frames(s)
         return cues.filter { !$0.text.isEmpty && $0.to > $0.from }.sorted { $0.from < $1.from }
     }
 
@@ -86,6 +128,17 @@ enum SubtitleFile {
         }
         close()
         return out
+    }
+
+    /// "{100}{160}words|more words": counted in frames.
+    private static func frames(_ s: String) -> [Cue] {
+        var rate = 23.976
+        return s.split(separator: "\n").compactMap { line -> Cue? in
+            let p = line.split(separator: "}", maxSplits: 2, omittingEmptySubsequences: false)
+            guard p.count == 3, let a = Double(p[0].dropFirst()), let b = Double(p[1].dropFirst()) else { return nil }
+            if a <= 1, let r = Double(p[2].trimmingCharacters(in: .whitespaces)), r > 10 { rate = r; return nil }
+            return Cue(from: a / rate, to: b / rate, text: clean(p[2].replacingOccurrences(of: "|", with: "\n")))
+        }
     }
 
     private static func ass(_ s: String) -> [Cue] {
