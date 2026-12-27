@@ -82,6 +82,8 @@ struct PlayerPage: View {
     @State private var light: CGFloat?          // the phone's own brightness, to give back
     @State private var curtain = true           // the popcorn, until the film is really there
     @State private var lain = false
+    @State private var arrived = false          // "הכתוביות נטענו"
+    @State private var told = 0
     @State private var before = 1.0             // the speed before a long press
 
     enum Panel: String, Identifiable { case sources, words, sound; var id: String { rawValue } }
@@ -103,6 +105,7 @@ struct PlayerPage: View {
                 if shown && !locked && !curtain { keys(g.size, Self.edges).transition(.opacity) }
                 if locked && shown { unlock.transition(.opacity) }
                 if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
+                if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
             }
         }
@@ -129,12 +132,40 @@ struct PlayerPage: View {
             PopcornDelegate.turns = [.landscape, .portrait]
             rest()
         }
+        .onChange(of: model.wordsHere) { _, _ in tellWords() }
+        .onChange(of: curtain) { _, on in if !on { tellWords() } }
         .onChange(of: model.closing) { _, on in if on { leave() } }
         .onChange(of: model.paused) { _, on in if on { withAnimation { shown = true } } else { rest() } }
         .onChange(of: model.stage) { _, s in
             if s == .choosing { sheet = .sources }
             if s == .on { rest() } else { curtain = true }
         }
+    }
+
+    /// A small sign that the words are here, once for every file, and not before the film is.
+    private func tellWords() {
+        guard !curtain, model.wordsHere > told else { return }
+        told = model.wordsHere
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { arrived = true }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_900_000_000)
+            withAnimation(.easeOut(duration: 0.25)) { arrived = false }
+        }
+    }
+    private var wordsNote: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 8) {
+                Image(systemName: "captions.bubble.fill").symbolEffect(.bounce, value: arrived)
+                Text("הכתוביות נטענו")
+                Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.green)
+            }
+            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            .padding(.horizontal, 18).frame(height: 42).glassKey(Capsule())
+            .padding(.bottom, 130)
+        }
+        .environment(\.layoutDirection, .rightToLeft)
+        .allowsHitTesting(false)
     }
 
     /// Once, when the film begins, the picture lies down.
@@ -584,20 +615,23 @@ private struct WordsPanel: View {
     @ObservedObject var model: PlayerModel
     @State private var every = false            // all languages
 
-    private var inside: [Track] { model.tracks.filter { $0.kind == .subtitle } }
-    private var outer: [OuterSubtitle] {
-        let mine = [Prefs.language, "he", "en"]
-        return every ? model.outer : model.outer.filter { mine.contains($0.language) }
+    private var all: [Track] { model.tracks.filter { $0.kind == .subtitle } }
+    /// The owner's language; English only where there is none in it.
+    private var shown: Set<String> {
+        let mine = Prefs.language.isEmpty ? "he" : Prefs.language
+        return all.contains { $0.language == mine } || model.outer.contains { $0.language == mine } ? [mine] : ["en"]
     }
+    private var inside: [Track] { every ? all : all.filter { shown.contains($0.language) || $0.on } }
+    private var outer: [OuterSubtitle] { every ? model.outer : model.outer.filter { shown.contains($0.language) || $0 == model.picked } }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    choice("ללא כתוביות", nil, model.picked == nil && !inside.contains(where: \.on)) { model.pick(nil) }
+                    choice("ללא כתוביות", nil, model.picked == nil && !all.contains(where: \.on)) { model.pick(nil) }
                     ForEach(inside) { t in choice(Language.name(t.language), ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), t.on) { model.pick(t) } }
                     ForEach(outer) { s in choice(Language.name(s.language), [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), model.picked == s) { model.pick(s) } }
-                    if model.outer.count > outer.count { Button("כל השפות (\(model.outer.count))") { every = true } }
+                    if !every && model.outer.count + all.count > outer.count + inside.count { Button("שפות אחרות") { every = true }.font(.footnote) }
                 }
                 Section("סנכרון") {
                     LabeledContent(model.delay == 0 ? "ללא שינוי" : model.delay > 0 ? "הכתוביות מאוחרות ב-" : "הכתוביות מוקדמות ב-",

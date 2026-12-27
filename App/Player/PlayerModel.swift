@@ -58,6 +58,7 @@ final class PlayerModel: ObservableObject {
     @Published var rate = 1.0 { didSet { engine?.speed(rate); tellPhone() } }
     @Published private(set) var floating = false
     @Published private(set) var standing = false        // the app is being left: the words are already in the small frames
+    @Published private(set) var wordsHere = 0           // counts the files of words that were loaded
     @Published private(set) var synced = false          // by itself, from the track inside the video
     @Published var delay = 0.0 { didSet { engine?.subtitles(style, delay: delay) } }
     @Published var style = SubtitleStyle.saved {
@@ -80,6 +81,7 @@ final class PlayerModel: ObservableObject {
     private var foreign: Source?                // plays, but only dubbed; for when there is nothing better
     private var ownChoice = false               // this source was chosen by hand
     private var soundSet = false
+    private var asked = false                   // the add-ons said which words they have
     private var begunAt = 0.0
     private var begun = Date()
     private var work: Task<Void, Never>?
@@ -237,6 +239,7 @@ final class PlayerModel: ObservableObject {
         let apple = s.isApple && !apart.contains(s.id) && !(Prefs.floats && !Prefs.language.isEmpty && s.url.pathExtension.lowercased() != "m3u8")
         begunAt = at
         begun = Date()
+        asked = false
         length = 0
         source = s
         stage = .starting
@@ -264,6 +267,7 @@ final class PlayerModel: ObservableObject {
             let list = await AddonStore.shared.subtitles(type: type, ids: ids, for: s)
             guard !Task.isCancelled else { return }
             outer = list
+            asked = true
             choose()
         }
         RecentTitles.shared.add(match)
@@ -507,7 +511,7 @@ final class PlayerModel: ObservableObject {
             let r = await SubtitleFile.load(s.url)
             guard picked == s else { return }
             cues = r.cues
-            guard let trouble = r.trouble else { return }
+            guard let trouble = r.trouble else { wordsHere += 1; return }
             broken[s.id] = trouble
             picked = nil
             // Another file in the same language, a few times.
@@ -534,6 +538,11 @@ final class PlayerModel: ObservableObject {
             engine?.pick(nil, kind: .subtitle)
             mark(nil, .subtitle)
             own(s)
+        } else if picked == nil, asked, want == "he" {
+            // No Hebrew anywhere: English is better than nothing.
+            if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == "en" }) {
+                if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
+            } else if let s = outer.first(where: { $0.language == "en" && broken[$0.id] == nil }) { own(s) }
         }
     }
 

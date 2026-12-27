@@ -96,7 +96,14 @@ enum SubtitleFile {
     static func parse(_ raw: String) -> [Cue] {
         let s = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let cues = s.contains("[Events]") ? ass(s) : s.contains("-->") ? srt(s) : frames(s)
-        return sided(cues.filter { !$0.text.isEmpty && $0.to > $0.from }.sorted { $0.from < $1.from })
+        return sided(cues.map(plain).filter { !$0.text.isEmpty && $0.to > $0.from }.sorted { $0.from < $1.from })
+    }
+
+    /// Add-ons and sites write themselves into the file: their name, the name of the file, an address. That is not said in the film.
+    private static func plain(_ c: Cue) -> Cue {
+        let noise = #"(?i)opensubtitles|\bWEBVTT\b|\.(srt|vtt|ass|sub|mkv|mp4)\b|https?://|www\.|\b[a-z0-9-]+\.(com|org|net|co\.il|tv|info)\b|^\s*(=>|>>)|(1080|2160|720)p.*(web|blu|x26|h\.?26)|\bsubtitles? by\b|synced? (and|&) correct"#
+        let lines = c.text.split(separator: "\n").filter { $0.range(of: noise, options: .regularExpression) == nil }
+        return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"))
     }
 
     /// "01:02:03,450", "02:03.450", "1:02:03.45"

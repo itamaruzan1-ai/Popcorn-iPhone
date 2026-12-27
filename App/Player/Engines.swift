@@ -264,7 +264,7 @@ private final class MPVCore: @unchecked Sendable {
             guard let sort = text(m, p + "type"), ["audio", "sub"].contains(sort), let id = text(m, p + "id") else { return nil }
             let language = Language.code(text(m, p + "lang") ?? "")
             let more = [text(m, p + "title"), sort == "audio" ? text(m, p + "codec")?.uppercased() : nil, sort == "audio" ? text(m, p + "demux-channel-count").map { "\($0) ערוצים" } : nil]
-            return Track(id: id, kind: sort == "audio" ? .audio : .subtitle, language: language, name: more.compactMap { $0 }.joined(separator: " · "), on: text(m, p + "selected") == "yes")
+            return Track(id: id, kind: sort == "audio" ? .audio : .subtitle, language: language, name: more.compactMap { $0 }.joined(separator: " · "), on: text(m, p + "selected") == "yes" && text(m, p + "main-selection") != "1")        // the other one is only listened to
         }
     }
 

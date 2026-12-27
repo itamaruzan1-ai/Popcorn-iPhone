@@ -16,6 +16,8 @@ struct WaitingShow: View {
     @State private var named = false
 
     private var trouble: String? { if case .trouble(let t) = model.stage { return t } else { return nil } }
+    /// Popcorn pops only once there is something to play. Until then it only gets warm.
+    private var hot: Bool { model.stage == .starting || model.stage == .on }
     private var line: String {
         switch model.stage {
         case .looking: return "מחפש מקורות…"
@@ -45,6 +47,7 @@ struct WaitingShow: View {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if logo == nil { withAnimation(.easeOut(duration: 0.3)) { named = true } }
         }
+        .onChange(of: hot) { _, on in if on { world.reset(); start = Date() } }
         .task(id: model.stage == .on) {
             guard model.stage == .on else {
                 if finale != nil { finale = nil; world.reset(); start = Date() }
@@ -85,7 +88,8 @@ struct WaitingShow: View {
             Color.black
             RadialGradient(colors: [Color(red: 0.75, green: 0.1, blue: 0.12).opacity(0.5), .clear], center: .init(x: 0.5, y: 0.4), startRadius: 10, endRadius: 380)
                 .opacity(1 - Self.clamp(e / 0.8))
-            if trouble == nil { layer(false, size, now, e) }
+            if !hot && trouble == nil { warmth(size, now) }
+            if hot { layer(false, size, now, e) }
             VStack(spacing: wide ? 6 : 12) {
                 if let logo {
                     Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: 310, maxHeight: wide ? 56 : 100).accessibilityLabel(model.title)
@@ -106,9 +110,15 @@ struct WaitingShow: View {
                 .rotation3DEffect(.degrees(e > 0 ? -16 * sin(Self.clamp(e / 0.95) * .pi) : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
                 .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
                 .position(x: size.width / 2, y: CGFloat(y))
-            if trouble == nil { layer(true, size, now, e) }
+            if hot { layer(true, size, now, e) }
         }
         .opacity(1 - leave)
+    }
+
+    /// The heat under it, breathing.
+    private func warmth(_ size: CGSize, _ now: Date) -> some View {
+        let p = 0.5 + 0.5 * sin(now.timeIntervalSince(start) * 2.1)
+        return RadialGradient(colors: [Color(red: 1, green: 0.42, blue: 0.08).opacity(0.28 + 0.22 * p), .clear], center: .bottom, startRadius: 0, endRadius: size.width * (0.75 + 0.12 * p))
     }
 
     private func layer(_ front: Bool, _ size: CGSize, _ now: Date, _ e: Double) -> some View {
@@ -128,7 +138,7 @@ struct WaitingShow: View {
 
     /// Moves the popcorn along with every frame, and lets the hand feel the first of it.
     private func popcorn(_ size: CGSize, _ now: Date) {
-        guard trouble == nil else { return }
+        guard hot else { return }
         world.popping = finale == nil
         world.posterThere = finale == nil
         world.advance(to: now, width: Double(size.width), height: Double(size.height), poster: place(size).poster)
