@@ -21,7 +21,27 @@ final class Handoff: ObservableObject {
 
     /// The remote starts it on the TV, the very episode too.
     /// `at`: from which moment, in seconds. `done` is told whether the remote opened.
-    func toTV(_ m: MediaMatch, episode: Episode? = nil, at: Double = 0, done: ((Bool) -> Void)? = nil) {
+    func toTV(_ m: MediaMatch, episode: Episode? = nil, at: Double = 0, source: Source? = nil, words: OuterSubtitle? = nil, delay: Double = 0, done: ((Bool) -> Void)? = nil) {
+        guard TVLink.shared.paired else { return throughRemote(m, episode: episode, at: at, done: done) }
+        Haptics.strong()
+        Task {
+            do {
+                // Straight to Popcorn on the TV.
+                try await TVLink.shared.play(m, episode: episode, at: at > 20 ? at : nil, source: source, words: words, delay: delay)
+                RecentTitles.shared.add(m)
+                if let e = episode, let id = m.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
+                done?(true)
+            } catch TVLink.Trouble.silent, TVLink.Trouble.closed {
+                // It sleeps, or Popcorn isn't open there: the remote wakes it.
+                throughRemote(m, episode: episode, at: at, done: done)
+            } catch {
+                done?(false)
+                if done == nil { problem = .init(title: "לא עבר לטלוויזיה", text: error.localizedDescription) }
+            }
+        }
+    }
+
+    private func throughRemote(_ m: MediaMatch, episode: Episode?, at: Double, done: ((Bool) -> Void)?) {
         guard let id = m.tmdb else { done?(false); return }
         var c = URLComponents()
         c.scheme = "gabrielshalat"          // "tvremote" opens Apple's own remote
@@ -35,6 +55,7 @@ final class Handoff: ObservableObject {
             q.append(.init(name: "e", value: String(e.number)))
         }
         if at > 20 { q.append(.init(name: "at", value: String(Int(at)))) }
+        if TVLink.shared.paired { q.append(.init(name: "app", value: "popcorn")) }
         c.queryItems = q
         guard let url = c.url else { return }
         go(url, m, episode, .init(title: "השלט לא נפתח", text: "ההפעלה בטלוויזיה עוברת דרך האפליקציה \"שלט\", בגרסה האחרונה שלה."), done)

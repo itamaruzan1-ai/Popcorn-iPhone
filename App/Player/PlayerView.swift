@@ -17,6 +17,12 @@ final class PlayerCenter: ObservableObject {
         }
         request = PlayRequest(match: m, episode: episode, choose: choose)
     }
+    /// What played on the TV goes on here.
+    func go(_ r: PlayRequest) {
+        Haptics.strong()
+        settings = false
+        request = r
+    }
 }
 
 extension View {
@@ -26,8 +32,18 @@ extension View {
 
 private struct PlayerHost: ViewModifier {
     @ObservedObject private var center = PlayerCenter.shared
+    @Environment(\.scenePhase) private var phase
     func body(content: Content) -> some View {
         content
+            .overlay(alignment: .bottom) { TVNowBar().padding(.bottom, 74) }
+            .animation(.spring(response: 0.4, dampingFraction: 0.85), value: TVLink.shared.now)
+            .task(id: phase) {
+                // What the TV did meanwhile, and what it plays now. Only while someone looks.
+                while phase == .active && !Task.isCancelled {
+                    if center.request == nil { await TVLink.shared.sync() }
+                    try? await Task.sleep(nanoseconds: 25_000_000_000)
+                }
+            }
             .fullScreenCover(item: $center.request) { PlayerPage(request: $0) }
             .sheet(isPresented: $center.settings) { SettingsPage() }
             .alert("עוד אין תוספים", isPresented: Binding(get: { center.noAddons != nil }, set: { if !$0 { center.noAddons = nil } }), presenting: center.noAddons) { m in
@@ -253,7 +269,7 @@ struct PlayerPage: View {
     }
 
     private func toTV() {
-        Handoff.shared.toTV(model.match, episode: model.episode, at: model.clock.time) { ok in
+        Handoff.shared.toTV(model.match, episode: model.episode, at: model.clock.time, source: model.source, words: model.picked, delay: model.delay) { ok in
             if ok { leave() } else { model.say("צריך את האפליקציה שלט, בגרסה האחרונה") }
         }
     }

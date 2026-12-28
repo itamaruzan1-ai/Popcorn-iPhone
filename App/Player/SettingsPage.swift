@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = AddonStore.shared
+    @ObservedObject private var link = TVLink.shared
     @State private var address = ""
     @State private var busy = false
     @State private var trouble: String?
@@ -72,12 +73,18 @@ struct SettingsPage: View {
                     }
                 }
                 StyleSection(style: $style)
+                Section {
+                    NavigationLink { TVPage() } label: {
+                        HStack { Label("הטלוויזיה", systemImage: "tv"); Spacer(); Text(link.paired ? "מחובר" : "לא מחובר").foregroundStyle(.secondary) }
+                    }
+                }
             }
             .navigationTitle("הגדרות")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("סיום") { dismiss() } } }
             .onChange(of: style) { _, s in SubtitleStyle.saved = s }
             .task { await store.refresh() }
+            .onDisappear { Task { _ = await link.tell() } }      // the TV has the same add-ons and choices
         }
         .environment(\.layoutDirection, .rightToLeft)
         .preferredColorScheme(.dark)

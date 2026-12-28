@@ -113,6 +113,18 @@ struct Source: Identifiable, Equatable {
     var sizeText: String? { bytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } }
 }
 
+extension Source {
+    /// The one that played on the TV.
+    @MainActor static func sent(_ o: [String: Any]) -> Source? {
+        guard let url = (o["url"] as? String).flatMap(URL.init(string:)), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        func text(_ k: String) -> String? { (o[k] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        let a = AddonStore.shared.addons.first { $0.id == text("from") }, name = text("name") ?? "", detail = text("detail") ?? "", file = text("file")
+        return Source(id: "tv#" + url.absoluteString, addon: text("addon") ?? a?.name ?? "הטלוויזיה", from: a?.id ?? "tv", kind: a?.kind ?? .other, url: url, headers: o["headers"] as? [String: String] ?? [:],
+                      title: name, detail: detail, filename: file, size: (o["size"] as? NSNumber).flatMap { $0.int64Value > 0 ? $0.int64Value : nil }, hash: text("hash"), group: text("group"),
+                      subtitles: [], facts: .init([name, detail, file ?? ""].joined(separator: " ")))
+    }
+}
+
 /// The add-ons the owner put in, and what they answer. The app itself has none of its own.
 @MainActor
 final class AddonStore: ObservableObject {
@@ -272,7 +284,7 @@ final class AddonStore: ObservableObject {
                       subtitles: outer(o["subtitles"], a.name), facts: .init([name, detail, file ?? ""].joined(separator: " ")))
     }
 
-    nonisolated private static func outer(_ v: Any?, _ addon: String) -> [OuterSubtitle] {
+    nonisolated static func outer(_ v: Any?, _ addon: String) -> [OuterSubtitle] {
         (v as? [[String: Any]] ?? []).compactMap { o in
             guard let s = o["url"] as? String, let url = URL(string: s) else { return nil }
             return OuterSubtitle(url: url, language: Language.code(o["lang"] as? String ?? o["language"] as? String ?? ""),

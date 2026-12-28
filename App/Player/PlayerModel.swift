@@ -21,6 +21,8 @@ struct PlayRequest: Identifiable, Equatable {
     let match: MediaMatch
     var episode: Episode?
     var choose = false                  // show the sources first
+    var at: Double? = nil               // from the TV: the moment, and the very source that played there
+    var source: Source? = nil
     var id: String { match.id + (episode?.id ?? "") }
 }
 
@@ -130,7 +132,7 @@ final class PlayerModel: ObservableObject {
     init(_ r: PlayRequest) {
         match = r.match
         episode = r.episode
-        open(choose: r.choose || !Prefs.auto)
+        open(choose: r.source == nil && (r.choose || !Prefs.auto), from: r.at, given: r.source)
         phone()
     }
 
@@ -141,7 +143,7 @@ final class PlayerModel: ObservableObject {
 
     // MARK: finding
 
-    private func open(choose: Bool) {
+    private func open(choose: Bool, from: Double? = nil, given: Source? = nil) {
         work?.cancel()
         patience?.cancel()
         stage = .looking
@@ -149,7 +151,7 @@ final class PlayerModel: ObservableObject {
         answers = [:]
         checked = []
         late = false
-        held = nil
+        held = from
         warmed = false
         sources = []
         failed = []
@@ -167,6 +169,7 @@ final class PlayerModel: ObservableObject {
         synced = false
         delay = 0
         clock.words = ""
+        if let given { play(given, from: from, chosen: true) }          // it plays at once, and the rest is looked for meanwhile
         work = Task {
             guard AddonStore.shared.addons.contains(where: \.on) else {
                 stage = .trouble("עוד אין תוספים. מוסיפים אותם בהגדרות של פופקורן.")
@@ -183,6 +186,7 @@ final class PlayerModel: ObservableObject {
             root = [imdb.hasPrefix("tt") ? imdb : nil, match.tmdb.map { "tmdb:\($0)" }].compactMap { $0 }
             ids = numbers(episode)
             if let e = episode { Task { next = await after(e) } }
+            if given != nil, source == given { seekWords() }
             unanswered = Set(AddonStore.shared.addons.filter { $0.on && $0.pick("stream", type: type, from: ids) != nil }.map(\.id))
             pending = unanswered.count
             if !choose { bePatient() }
@@ -201,7 +205,8 @@ final class PlayerModel: ObservableObject {
                 else if stage == .looking, let s = best() { play(s, from: held) }
                 if stage != .looking { steps.forEach(check) }       // the film is on its way: now there is time to put the list in order
             }
-            guard !Task.isCancelled, stage == .looking else { return }
+            guard !Task.isCancelled else { return }
+            guard stage == .looking else { return pending = 0 }
             pending = 0
             unanswered = []
             if let s = best() { play(s, from: held) } else {
@@ -494,7 +499,14 @@ final class PlayerModel: ObservableObject {
         engine?.fill(filled)
         engine?.subtitles(style, delay: delay)
         watchOver(30)
+        seekWords()
+        RecentTitles.shared.add(match)
+        if let e = episode, let id = match.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
+    }
+
+    private func seekWords() {
         words?.cancel()
+        guard let s = source, !ids.isEmpty else { return }
         words = Task {
             let list = await AddonStore.shared.subtitles(type: type, ids: ids, for: s)
             guard !Task.isCancelled else { return }
@@ -502,8 +514,6 @@ final class PlayerModel: ObservableObject {
             asked = true
             choose()
         }
-        RecentTitles.shared.add(match)
-        if let e = episode, let id = match.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
     }
 
     /// A source that gives nothing for so long is left for the next one.
@@ -947,6 +957,7 @@ final class PlayerModel: ObservableObject {
 
     func close() {
         keep()
+        Task { await TVLink.shared.sync() }
         work?.cancel()
         patience?.cancel()
         guardian?.cancel()

@@ -55,6 +55,25 @@ final class Watched {
         if n.weight != before { changes += 1 }
     }
 
+    /// What was watched here since then, for the TV.
+    func since(_ d: Date) -> [(MediaMatch, String, Spot)] {
+        entries.values.filter { $0.last > d }.flatMap { e in e.spots.filter { $0.value.date > d }.map { (e.match, $0.key, $0.value) } }.sorted { $0.2.date > $1.2.date }.prefix(300).map { $0 }
+    }
+    /// From the TV. The later one counts.
+    func merge(_ m: MediaMatch, _ e: Episode?, _ s: Spot) {
+        guard s.length > 60, s.date < Date().addingTimeInterval(86400) else { return }
+        var n = entries[m.id] ?? Entry(match: m, minutes: 0, last: .distantPast, spots: [:])
+        guard s.date > n.spots[Self.part(e)]?.date ?? .distantPast else { return }
+        let before = n.weight, newest = s.date > n.last
+        n.spots[Self.part(e)] = s
+        n.last = max(n.last, s.date)
+        entries[m.id] = n
+        if n.weight != before { changes += 1 }
+        guard newest else { return }
+        RecentTitles.shared.add(m)
+        if let e, let id = m.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
+    }
+
     func save() {
         if entries.count > 400 {
             for (k, _) in entries.sorted(by: { $0.value.last < $1.value.last }).prefix(entries.count - 400) { entries[k] = nil }
