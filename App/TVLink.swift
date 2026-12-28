@@ -32,7 +32,7 @@ final class TVLink: ObservableObject {
     @Published private(set) var name = UserDefaults.standard.string(forKey: "tv.name")
     @Published private(set) var found: [String] = []
     @Published private(set) var now: Now?               // what plays on the TV
-    var paired: Bool { name != nil && TVKey.read() != nil }
+    var paired: Bool { name != nil && PairKey.read() != nil }
     private var browser: NWBrowser?
     private var synced: Double { get { UserDefaults.standard.double(forKey: "tv.synced") } set { UserDefaults.standard.set(newValue, forKey: "tv.synced") } }
     private var sent: Date { get { UserDefaults.standard.object(forKey: "tv.sent") as? Date ?? .distantPast } set { UserDefaults.standard.set(newValue, forKey: "tv.sent") } }
@@ -87,7 +87,7 @@ final class TVLink: ObservableObject {
 
     /// The name may have changed since (two streamers, another number after it), so whatever answers and knows the key is the one.
     private func ask(_ op: String, _ more: [String: Any] = [:], wait: Double = 6) async throws -> [String: Any] {
-        guard let name, let key = TVKey.read() else { throw Trouble.stranger }
+        guard let name, let key = PairKey.read() else { throw Trouble.stranger }
         return try await ask(more.merging(["op": op]) { a, _ in a }, .key(SymmetricKey(data: key)), at: name, wait: wait)
     }
 
@@ -99,7 +99,7 @@ final class TVLink: ObservableObject {
         q["token"] = key.base64EncodedString()
         q["phone"] = UIDevice.current.name
         let a = try await ask(q, .code(code), at: tv, wait: 60)
-        TVKey.write(key)
+        PairKey.write(key)
         name = tv
         UserDefaults.standard.set(tv, forKey: "tv.name")
         synced = 0
@@ -108,7 +108,7 @@ final class TVLink: ObservableObject {
         return a["addons"] as? Int ?? 0
     }
     func forget() {
-        TVKey.write(nil)
+        PairKey.write(nil)
         name = nil
         now = nil
         UserDefaults.standard.removeObject(forKey: "tv.name")
@@ -147,7 +147,7 @@ final class TVLink: ObservableObject {
                            "subtitles": s.subtitles.map { ["url": $0.url.absoluteString, "lang": $0.language, "label": $0.name ?? ""] }] as [String: Any]
         }
         if let w = words { q["words"] = ["url": w.url.absoluteString, "lang": w.language, "name": w.name ?? "", "addon": w.addon, "delay": delay] as [String: Any] }
-        _ = try await ask("play", q)
+        _ = try await ask("play", q, wait: 4)
         now = Now(match: m, episode: episode, at: at ?? 0, paused: false)
     }
 
@@ -270,7 +270,7 @@ private enum Wire {
 }
 
 /// The key that only this phone and the TV have.
-private enum TVKey {
+private enum PairKey {
     private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "popcorn.tv", kSecAttrAccount as String: "key"]
     static func read() -> Data? {
         var out: AnyObject?
