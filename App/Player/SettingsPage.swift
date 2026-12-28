@@ -77,6 +77,11 @@ struct SettingsPage: View {
                     NavigationLink { TVPage() } label: {
                         HStack { Label("המכשירים שלי", systemImage: "ipad.and.iphone"); Spacer(); Text(link.others.isEmpty ? "" : "\(link.others.count)").foregroundStyle(.secondary) }
                     }
+                } footer: {
+                    // The number of the version, at the very end.
+                    Text("פופקורן · גרסה \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 20)
                 }
             }
             .navigationTitle("הגדרות")
