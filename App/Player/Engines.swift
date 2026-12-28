@@ -44,6 +44,7 @@ protocol PlayerEngine: AnyObject {
     func fill(_ on: Bool)
     func subtitles(_ s: SubtitleStyle, delay: Double)
     func float()
+    func patient(_ seconds: Double)             // how much it collects, once it ran out, before it goes on
     func stop()
 }
 
@@ -149,6 +150,7 @@ final class AppleEngine: NSObject, PlayerEngine {
     }
     func fill(_ on: Bool) { surface.player.videoGravity = on ? .resizeAspectFill : .resizeAspect }
     func subtitles(_ s: SubtitleStyle, delay: Double) {}
+    func patient(_ s: Double) { player.currentItem?.preferredForwardBufferDuration = s > 5 ? s * 3 : 0 }
     func float() { if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() } else { pip?.startPictureInPicture() } }
     private func clear() {
         watch.forEach { $0.invalidate() }
@@ -242,6 +244,7 @@ private final class MPVCore: @unchecked Sendable {
             for p in c { free(UnsafeMutablePointer(mutating: p)) }
         }
     }
+    func patient(_ s: Double) { set("cache-pause-wait", String(Int(s))) }
     func set(_ name: String, _ value: String) { queue.async { if let m = self.mpv { mpv_set_property_string(m, name, value) } } }
 
     func load(_ url: String, headers: [String: String], at: Double) {
@@ -579,6 +582,7 @@ final class MPVEngine: PlayerEngine {
     func play() { core?.set("pause", "no") }
     func pause() { core?.set("pause", "yes") }
     func seek(_ t: Double) { now.time = t; floater.refresh(); core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }
+    func patient(_ s: Double) { core?.patient(s) }
     func speed(_ v: Double) { core?.set("speed", "\(v)") }
     func pick(_ t: Track?, kind: Track.Kind) { core?.set(kind == .audio ? "aid" : "sid", t?.id ?? "no") }
     func fill(_ on: Bool) { filled = on; if !floater.on { core?.set("panscan", on ? "1.0" : "0.0") } }

@@ -75,7 +75,7 @@ struct SettingsPage: View {
                 StyleSection(style: $style)
                 Section {
                     NavigationLink { TVPage() } label: {
-                        HStack { Label("הטלוויזיה", systemImage: "tv"); Spacer(); Text(link.paired ? "מחובר" : "לא מחובר").foregroundStyle(.secondary) }
+                        HStack { Label("המכשירים שלי", systemImage: "ipad.and.iphone"); Spacer(); Text(link.others.isEmpty ? "" : "\(link.others.count)").foregroundStyle(.secondary) }
                     }
                 }
             }

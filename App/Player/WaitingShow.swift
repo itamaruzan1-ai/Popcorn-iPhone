@@ -21,6 +21,8 @@ struct WaitingShow: View {
     /// Popcorn pops only once there is something to play. Until then it only gets warm.
     private var hot: Bool { model.stage == .starting || model.stage == .on }
     private var line: String {
+        if trouble == nil, model.net == .gone { return "אין אינטרנט. ממשיך לבד כשהוא יחזור" }
+        if model.net == .weak, model.stage == .starting { return "האינטרנט חלש, זה ייקח עוד רגע…" }
         switch model.stage {
         case .looking: return "מחפש מקורות…"
         case .choosing: return "איזה מקור להפעיל?"
@@ -51,6 +53,7 @@ struct WaitingShow: View {
         }
         .onAppear {
             world.pot = true
+            world.potLeft = 0.37            // the crank is only on the right
             world.simmering = !hot
             world.zoom = Pad.on ? 1.6 : 1
         }
@@ -83,7 +86,7 @@ struct WaitingShow: View {
     /// Standing: the poster, the pot under it, and the words, all above the list of sources. Lying down the pot stands beside the poster.
     private func place(_ size: CGSize) -> Place {
         let wide = size.width > size.height
-        let h = wide ? size.height * 0.5 : min(Pad.on ? 330 : 210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * (Pad.on ? 0.42 : 0.5) : min(Pad.on ? 370 : 236, size.width * 0.6), potHeight = potWidth * 680 / 1464
+        let h = wide ? size.height * 0.5 : min(Pad.on ? 330 : 210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * (Pad.on ? 0.48 : 0.57) : min(Pad.on ? 430 : 276, size.width * 0.7), potHeight = potWidth * 443 / 1100
         let middle = size.width / 2, top = wide ? size.height * 0.1 : size.height * 0.09
         let poster = CGRect(x: wide ? middle - w - 26 : middle - w / 2, y: top, width: w, height: h)
         let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + 62, width: potWidth, height: potHeight)

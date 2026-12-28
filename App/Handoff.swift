@@ -137,17 +137,36 @@ struct MoreKey: View {
 struct TVKey: View {
     let match: MediaMatch
     let size: CGFloat
+    @ObservedObject private var link = TVLink.shared
+
+    private var phones: [Device] { link.others.filter { $0.kind != .tv } }
+    private var label: some View {
+        Image(systemName: "airplayvideo")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .glassKey(Circle())
+    }
 
     var body: some View {
-        Button { Handoff.shared.toTV(match) } label: {
-            Image(systemName: "tv")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: size, height: size)
-                .glassKey(Circle())
+        if phones.isEmpty {
+            Button { Handoff.shared.toTV(match) } label: { label }
+                .buttonStyle(TileStyle())
+                .accessibilityLabel("הפעלה בטלוויזיה")
+        } else {
+            Menu {
+                Button { Handoff.shared.toTV(match) } label: { Label("הטלוויזיה", systemImage: "tv") }
+                ForEach(phones) { d in Button { send(d) } label: { Label("\(d.title) · \(d.detail)", systemImage: d.icon) } }
+            } label: { label }
+            .accessibilityLabel("הפעלה במכשיר אחר")
         }
-        .buttonStyle(TileStyle())
-        .accessibilityLabel("הפעלה בטלוויזיה")
+    }
+    private func send(_ d: Device) {
+        let e = match.type == "series" ? match.tmdb.flatMap { Episodes.last(show: $0) } : nil
+        Task {
+            do { try await link.play(match, episode: e, at: nil, on: d); Haptics.strong() }
+            catch { Handoff.shared.problem = .init(title: "לא עבר ל\(d.title)", text: error.localizedDescription) }
+        }
     }
 }
 

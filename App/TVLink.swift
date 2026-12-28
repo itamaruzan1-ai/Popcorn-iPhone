@@ -3,8 +3,25 @@ import Network
 import Security
 import SwiftUI
 
-/// Popcorn on the TV, talked to directly in the home's own network. They get to know each other once, by a code that the TV shows; from then
-/// on everything between them is locked with a key that only the two have. (The other half is Link.kt in the TV's app.)
+/// A Popcorn in this home: on the TV, on an iPad or on an iPhone.
+struct Device: Identifiable, Hashable {
+    enum Kind { case tv, pad, phone }
+    let id: String                      // its name in the network: "Popcorn iPad 3F7A"
+    var kind: Kind { id.hasPrefix("Popcorn iPad") ? .pad : id.hasPrefix("Popcorn iPhone") ? .phone : .tv }
+    var title: String { switch kind { case .tv: return "הטלוויזיה"; case .pad: return "אייפד"; case .phone: return "אייפון" } }
+    var icon: String { switch kind { case .tv: return "tv"; case .pad: return "ipad"; case .phone: return "iphone" } }
+    /// Tells two of a kind apart.
+    var detail: String { kind == .tv ? id.replacingOccurrences(of: "Popcorn ", with: "") : String(id.suffix(4)) }
+
+    @MainActor static let mine: Device = {
+        let d = UserDefaults.standard
+        let tag = d.string(forKey: "device.tag") ?? { let s = String(format: "%04X", Int.random(in: 0...0xFFFF)); d.set(s, forKey: "device.tag"); return s }()
+        return Device(id: "Popcorn \(Pad.on ? "iPad" : "iPhone") \(tag)")
+    }()
+}
+
+/// The Popcorns of this home talk to each other directly, inside its own network. A new one is let in by a code that one of them shows; from
+/// then on everything between them is locked with one key that only they have. (The TV's half is Link.kt in its own app.)
 @MainActor
 final class TVLink: ObservableObject {
     static let shared = TVLink()
@@ -13,52 +30,91 @@ final class TVLink: ObservableObject {
         case silent, code, closed, stranger, addons, other(String)
         var errorDescription: String? {
             switch self {
-            case .silent: return "אין תשובה מהטלוויזיה. צריך שפופקורן יהיה פתוח בסטרימר, באותה רשת Wi‑Fi."
-            case .code: return "הקוד לא נכון. כדאי לבדוק שוב מה כתוב בטלוויזיה."
-            case .closed: return "בטלוויזיה צריך לפתוח הגדרות ← חיבור לאייפון, כדי שיופיע קוד."
-            case .stranger: return "הטלוויזיה לא מכירה את האייפון הזה. צריך לחבר מחדש."
+            case .silent: return "אין תשובה. צריך שפופקורן יהיה פתוח גם שם, באותה רשת Wi‑Fi."
+            case .code: return "הקוד לא נכון. כדאי לבדוק שוב מה כתוב במכשיר השני."
+            case .closed: return "במכשיר השני צריך להציג קוד: הגדרות ← חיבור."
+            case .stranger: return "המכשירים עוד לא מכירים. מחברים פעם אחת בהגדרות ← המכשירים שלי."
             case .addons: return "בטלוויזיה עוד אין תוספים."
             case .other(let s): return s
             }
         }
     }
     struct Now: Equatable {
+        let device: Device
         let match: MediaMatch
         let episode: Episode?
         let at: Double
         let paused: Bool
     }
 
-    @Published private(set) var name = UserDefaults.standard.string(forKey: "tv.name")
-    @Published private(set) var found: [String] = []
-    @Published private(set) var now: Now?               // what plays on the TV
-    var paired: Bool { name != nil && PairKey.read() != nil }
+    @Published private(set) var name = UserDefaults.standard.string(forKey: "tv.name")      // of the TV
+    @Published private(set) var found: [Device] = []
+    @Published private(set) var now: Now?               // what plays on another one
+    @Published private(set) var code: String?           // shown here for a new device
+    @Published private(set) var joined = 0              // grows when one was let in
+    private var wrong = 0
+    private var linked: Bool { PairKey.read() != nil }
+    var paired: Bool { name != nil && linked }
+    /// Where a film can go: the TV also when it sleeps, the others only while Popcorn is open there.
+    var others: [Device] { guard linked else { return [] }; return (name.map { [Device(id: $0)] } ?? []) + found.filter { $0.id != name } }
+
     private var browser: NWBrowser?
-    private var synced: Double { get { UserDefaults.standard.double(forKey: "tv.synced") } set { UserDefaults.standard.set(newValue, forKey: "tv.synced") } }
-    private var sent: Date { get { UserDefaults.standard.object(forKey: "tv.sent") as? Date ?? .distantPast } set { UserDefaults.standard.set(newValue, forKey: "tv.sent") } }
+    private var listener: NWListener?
+    private var active = false, page = false
 
-    // MARK: finding
+    // MARK: being there
 
-    func look(_ on: Bool) {
-        browser?.cancel()
-        browser = nil
-        guard on else { return }
+    /// While the app is on the screen, and the owner has another device or is connecting one.
+    func present(_ on: Bool) { active = on; settle() }
+    func look(_ on: Bool) { page = on; if !on { code = nil }; settle() }
+    private func settle() {
+        let on = active && (linked || page)
+        if on == (browser != nil) { return }
+        guard on else {
+            browser?.cancel(); listener?.cancel()
+            browser = nil; listener = nil
+            found = []
+            return
+        }
         let b = NWBrowser(for: .bonjour(type: "_popcorn._tcp", domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            let names = results.compactMap { r -> String? in if case .service(let n, _, _, _) = r.endpoint { return n }; return nil }.sorted()
-            Task { @MainActor in self?.found = names }
+            let names = Set(results.compactMap { r -> String? in if case .service(let n, _, _, _) = r.endpoint { return n }; return nil })
+            Task { @MainActor in
+                guard let self, self.browser != nil else { return }
+                self.found = names.filter { $0 != Device.mine.id }.sorted().map { Device(id: $0) }
+            }
         }
         b.start(queue: .main)
         browser = b
+        guard let l = try? NWListener(using: .tcp) else { return }
+        l.service = .init(name: Device.mine.id, type: "_popcorn._tcp")
+        l.newConnectionHandler = { c in Task { @MainActor in await TVLink.shared.serve(c) } }
+        l.stateUpdateHandler = { _ in }
+        l.start(queue: DispatchQueue(label: "popcorn.door"))
+        listener = l
     }
+
+    func showCode() { wrong = 0; code = String(format: "%06d", Int.random(in: 0...999_999)) }
+    func hideCode() { code = nil }
 
     // MARK: asking
 
     private enum Lock { case code(String), key(SymmetricKey) }
+    nonisolated private static func meeting(_ mine: P256.KeyAgreement.PrivateKey, _ theirs: Data, _ code: String) throws -> SymmetricKey {
+        let shared = try mine.sharedSecretFromKeyAgreement(with: P256.KeyAgreement.PublicKey(derRepresentation: theirs)).withUnsafeBytes { Data($0) }
+        return SymmetricKey(data: SHA256.hash(data: shared + Data("popcorn\(code)".utf8)))
+    }
+    nonisolated private static func seal(_ d: Data, _ k: SymmetricKey, _ about: Data) throws -> Data {
+        guard let s = try AES.GCM.seal(d, using: k, authenticating: about).combined else { throw Trouble.silent }
+        return s
+    }
+    nonisolated private static func open(_ d: Data, _ k: SymmetricKey, _ about: Data) -> Data? {
+        (try? AES.GCM.SealedBox(combined: d)).flatMap { try? AES.GCM.open($0, using: k, authenticating: about) }
+    }
 
-    private func ask(_ question: [String: Any], _ lock: Lock, at tv: String, wait: Double) async throws -> [String: Any] {
+    private func ask(_ question: [String: Any], _ lock: Lock, at device: String, wait: Double) async throws -> [String: Any] {
         let body = try JSONSerialization.data(withJSONObject: question)
-        let answer = try await Wire.talk(to: .service(name: tv, type: "_popcorn._tcp", domain: "local.", interface: nil), wait: wait) { hello in
+        let answer = try await Wire.talk(to: .service(name: device, type: "_popcorn._tcp", domain: "local.", interface: nil), wait: wait) { hello in
             guard let h = try? JSONSerialization.jsonObject(with: hello) as? [String: Any], h["app"] as? String == "popcorn",
                   let hi = (h["hi"] as? String).flatMap({ Data(base64Encoded: $0) }) else { throw Trouble.silent }
             let key: SymmetricKey, head: Data
@@ -66,52 +122,132 @@ final class TVLink: ObservableObject {
             case .key(let k): key = k; head = Data("t".utf8)
             case .code(let code):
                 guard let pub = (h["pub"] as? String).flatMap({ Data(base64Encoded: $0) }), !pub.isEmpty else { throw Trouble.closed }
-                let mine = P256.KeyAgreement.PrivateKey(), theirs = try P256.KeyAgreement.PublicKey(derRepresentation: pub)
-                let shared = try mine.sharedSecretFromKeyAgreement(with: theirs).withUnsafeBytes { Data($0) }
-                key = SymmetricKey(data: SHA256.hash(data: shared + Data("popcorn\(code)".utf8)))
-                let der = mine.publicKey.derRepresentation
+                let mine = P256.KeyAgreement.PrivateKey(), der = mine.publicKey.derRepresentation
+                key = try TVLink.meeting(mine, pub, code)
                 head = Data("p".utf8) + Data([UInt8(der.count >> 8), UInt8(der.count & 255)]) + der
             }
-            guard let sealed = try AES.GCM.seal(body, using: key, authenticating: hi + Data([1])).combined else { throw Trouble.silent }
-            return (head + sealed, { a in
-                if let box = try? AES.GCM.SealedBox(combined: a), let open = try? AES.GCM.open(box, using: key, authenticating: hi + Data([2])) { return open }
-                return a                // an unlocked word: why it refused
-            })
+            // What isn't locked is only a word: why it refused.
+            return (head + (try TVLink.seal(body, key, hi + Data([1]))), { a in TVLink.open(a, key, hi + Data([2])) ?? a })
         }
         guard let j = try JSONSerialization.jsonObject(with: answer) as? [String: Any] else { throw Trouble.silent }
         if let e = j["error"] as? String {
-            throw ["code": Trouble.code, "closed": .closed, "stranger": .stranger, "addons": .addons][e] ?? .other("הטלוויזיה לא הצליחה (\(e))")
+            throw ["code": Trouble.code, "closed": .closed, "stranger": .stranger, "addons": .addons, "nothing": .other("שם כבר לא מתנגן כלום")][e] ?? .other("המכשיר השני לא הצליח (\(e))")
         }
         return j
     }
 
-    /// The name may have changed since (two streamers, another number after it), so whatever answers and knows the key is the one.
-    private func ask(_ op: String, _ more: [String: Any] = [:], wait: Double = 6) async throws -> [String: Any] {
-        guard let name, let key = PairKey.read() else { throw Trouble.stranger }
-        return try await ask(more.merging(["op": op]) { a, _ in a }, .key(SymmetricKey(data: key)), at: name, wait: wait)
+    private func ask(_ op: String, _ more: [String: Any] = [:], of device: Device, wait: Double = 6) async throws -> [String: Any] {
+        guard let key = PairKey.read() else { throw Trouble.stranger }
+        return try await ask(more.merging(["op": op]) { a, _ in a }, .key(SymmetricKey(data: key)), at: device.id, wait: wait)
+    }
+
+    // MARK: answering
+
+    private func serve(_ c: NWConnection) async {
+        let hi = Data((0..<16).map { _ in UInt8.random(in: 0...255) }), code = self.code
+        let mine = code.map { _ in P256.KeyAgreement.PrivateKey() }
+        let hello: [String: Any] = ["app": "popcorn", "v": 1, "name": Device.mine.id, "hi": hi.base64EncodedString(), "pub": mine?.publicKey.derRepresentation.base64EncodedString() ?? ""]
+        guard let h = try? JSONSerialization.data(withJSONObject: hello) else { return c.cancel() }
+        await Wire.serve(c, hello: h) { m in
+            func no(_ why: String) -> Data { Data("{\"error\":\"\(why)\"}".utf8) }
+            let m = Data(m)
+            guard m.count > 30 else { return no("unknown") }
+            let first = m[0] == UInt8(ascii: "p"), key: SymmetricKey, from: Int
+            if first {
+                guard let mine, let code else { return no("closed") }
+                let n = Int(m[1]) << 8 | Int(m[2])
+                guard m.count > 3 + n, let k = try? TVLink.meeting(mine, Data(m[3..<(3 + n)]), code) else { return no("code") }
+                key = k
+                from = 3 + n
+            } else {
+                guard let k = PairKey.read() else { return no("stranger") }
+                key = SymmetricKey(data: k)
+                from = 1
+            }
+            guard let d = TVLink.open(Data(m[from...]), key, hi + Data([1])) else {
+                if first { await TVLink.shared.missed() }
+                return no(first ? "code" : "stranger")
+            }
+            let a = await TVLink.shared.answer(d, first)
+            return (try? TVLink.seal(a, key, hi + Data([2]))) ?? no("unknown")
+        }
+    }
+    /// A code can't be guessed: after a few tries there is another one.
+    private func missed() { wrong += 1; if wrong >= 5, code != nil { showCode() } }
+
+    private func answer(_ d: Data, _ first: Bool) async -> Data {
+        let q = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
+        let a = first ? await meet(q) : reply(q)
+        return (try? JSONSerialization.data(withJSONObject: a)) ?? Data("{\"error\":\"unknown\"}".utf8)
+    }
+
+    private func reply(_ q: [String: Any]) -> [String: Any] {
+        switch q["op"] as? String {
+        case "sync":
+            Self.learn(q["spots"])
+            let since = Date(timeIntervalSince1970: (q["since"] as? Double ?? 0) / 1000)
+            return ["ok": true, "time": Int64(Date().timeIntervalSince1970 * 1000), "spots": Self.told(since), "now": PlayerCenter.shared.model.flatMap { Self.json($0, whole: false) } ?? NSNull()]
+        case "take":
+            guard let m = PlayerCenter.shared.model, var j = Self.json(m, whole: true) else { return ["error": "nothing"] }
+            j["ok"] = true
+            m.closing = true
+            return j
+        case "play":
+            guard active else { return ["error": "closed"] }
+            guard let m = Self.match(q["t"]) else { return ["error": "unknown"] }
+            PlayerCenter.shared.go(PlayRequest(match: m, episode: Self.episode(q), at: q["at"] as? Double, source: (q["source"] as? [String: Any]).flatMap(Source.sent)))
+            return ["ok": true]
+        case "addons": return ["ok": true, "addons": AddonStore.shared.addons.count]      // each phone has its own order and choices
+        default: return ["error": "unknown"]
+        }
     }
 
     // MARK: the first meeting
 
-    func pair(_ tv: String, code: String) async throws -> Int {
-        let key = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+    /// One key for the whole home: whoever already has one keeps it, and the new one takes it. So an iPad that met this phone knows the TV too.
+    func pair(_ device: Device, code: String) async throws -> Int {
+        let key = PairKey.read() ?? Data((0..<32).map { _ in UInt8.random(in: 0...255) })
         var q = settings
         q["token"] = key.base64EncodedString()
-        q["phone"] = UIDevice.current.name
-        let a = try await ask(q, .code(code), at: tv, wait: 60)
-        PairKey.write(key)
-        name = tv
-        UserDefaults.standard.set(tv, forKey: "tv.name")
-        synced = 0
-        sent = .distantPast
+        q["phone"] = Pad.on ? "האייפד" : "האייפון"
+        if let name, device.kind != .tv { q["tv"] = name }
+        let a = try await ask(q, .code(code), at: device.id, wait: 60)
+        PairKey.write((a["token"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { $0.count == 32 ? $0 : nil } ?? key)
+        if device.kind == .tv { know(device.id) } else if name == nil, let tv = a["tv"] as? String { know(tv) }
+        let list = a["list"] as? [[String: Any]] ?? []
+        if AddonStore.shared.addons.isEmpty { await AddonStore.shared.take(list) }
+        forgetTimes()
+        settle()
         Task { await sync() }
-        return a["addons"] as? Int ?? 0
+        return device.kind == .tv ? a["addons"] as? Int ?? 0 : AddonStore.shared.addons.count
+    }
+    private func know(_ tv: String) { name = tv; UserDefaults.standard.set(tv, forKey: "tv.name") }
+
+    private func meet(_ q: [String: Any]) async -> [String: Any] {
+        guard let given = (q["token"] as? String).flatMap({ Data(base64Encoded: $0) }), given.count == 32 else { return ["error": "token"] }
+        let key = PairKey.read() ?? given
+        PairKey.write(key)
+        if name == nil, let tv = q["tv"] as? String { know(tv) }
+        var a: [String: Any] = ["ok": true, "token": key.base64EncodedString(), "list": settings["addons"] ?? []]
+        if let name { a["tv"] = name }
+        // A new iPad gets the add-ons and the choices of the phone.
+        if AddonStore.shared.addons.isEmpty {
+            await AddonStore.shared.take(q["addons"] as? [[String: Any]] ?? [])
+            for (k, v) in q["prefs"] as? [String: Any] ?? [:] where !k.hasPrefix("rule.") && k != "mostLines" { UserDefaults.standard.set(v, forKey: k) }
+        }
+        a["addons"] = AddonStore.shared.addons.count
+        code = nil
+        joined += 1
+        forgetTimes()
+        return a
     }
     func forget() {
         PairKey.write(nil)
         name = nil
         now = nil
         UserDefaults.standard.removeObject(forKey: "tv.name")
+        forgetTimes()
+        settle()
     }
 
     /// The add-ons and the choices that hold on the TV too.
@@ -126,13 +262,17 @@ final class TVLink: ObservableObject {
              "resources": a.resources.map { ["name": $0.name, "types": $0.types, "prefixes": $0.prefixes] }] as [String: Any]
         }]
     }
-    /// After something was changed here.
-    func tell() async -> Int? { paired ? (try? await ask("addons", settings, wait: 60))?["addons"] as? Int : nil }
+    /// After something was changed here. Only the TV follows; another phone has its own choices.
+    func tell() async -> Int? {
+        guard paired, let name, !AddonStore.shared.addons.isEmpty else { return nil }
+        return (try? await ask("addons", settings, of: Device(id: name), wait: 60))?["addons"] as? Int
+    }
 
     // MARK: playing
 
-    /// The very source that plays here goes with it, so the TV looks for nothing.
-    func play(_ m: MediaMatch, episode: Episode?, at: Double?, source: Source? = nil, words: OuterSubtitle? = nil, delay: Double = 0) async throws {
+    /// The very source that plays here goes with it, so the other one looks for nothing.
+    func play(_ m: MediaMatch, episode: Episode?, at: Double?, source: Source? = nil, words: OuterSubtitle? = nil, delay: Double = 0, on device: Device? = nil) async throws {
+        guard let to = device ?? name.map({ Device(id: $0) }) else { throw Trouble.stranger }
         var q: [String: Any] = ["t": Self.json(m)]
         if let e = episode {
             q["s"] = e.season
@@ -141,51 +281,75 @@ final class TVLink: ObservableObject {
             if let n = e.minutes { q["minutes"] = n }
         }
         if let at { q["at"] = at }
-        if let s = source {
-            q["source"] = ["url": s.url.absoluteString, "headers": s.headers, "name": s.title, "detail": s.detail, "file": s.filename ?? "", "size": s.size ?? 0, "hash": s.hash ?? "",
-                           "group": s.group ?? "", "from": s.from, "addon": s.addon,
-                           "subtitles": s.subtitles.map { ["url": $0.url.absoluteString, "lang": $0.language, "label": $0.name ?? ""] }] as [String: Any]
-        }
+        if let s = source { q["source"] = Self.json(s) }
         if let w = words { q["words"] = ["url": w.url.absoluteString, "lang": w.language, "name": w.name ?? "", "addon": w.addon, "delay": delay] as [String: Any] }
-        _ = try await ask("play", q, wait: 4)
-        now = Now(match: m, episode: episode, at: at ?? 0, paused: false)
+        _ = try await ask("play", q, of: to, wait: 4)
+        now = Now(device: to, match: m, episode: episode, at: at ?? 0, paused: false)
     }
 
     /// The film goes on here, from the same moment, and stops there.
     func take() async throws {
-        let a = try await ask("take", wait: 8)
+        guard let there = now?.device else { return }
+        let a = try await ask("take", of: there, wait: 8)
         now = nil
-        guard let m = Self.match(a["t"]) else { throw Trouble.other("בטלוויזיה כבר לא מתנגן כלום") }
-        let e = Self.episode(a), at = a["at"] as? Double ?? 0
-        var source: Source?
-        if let s = a["source"] as? [String: Any] { source = Source.sent(s) }
-        PlayerCenter.shared.go(PlayRequest(match: m, episode: e, at: at, source: source))
+        guard let m = Self.match(a["t"]) else { throw Trouble.other("שם כבר לא מתנגן כלום") }
+        PlayerCenter.shared.go(PlayRequest(match: m, episode: Self.episode(a), at: a["at"] as? Double ?? 0, source: (a["source"] as? [String: Any]).flatMap(Source.sent)))
     }
 
     // MARK: what was watched
 
     private var busy = false
-    /// Both sides tell each other what was watched since the last time.
+    private func time(_ k: String, _ d: Device) -> Double { (UserDefaults.standard.dictionary(forKey: "device.times")?["\(k).\(d.id)"] as? Double) ?? 0 }
+    private func time(_ k: String, _ d: Device, _ v: Double) {
+        var all = UserDefaults.standard.dictionary(forKey: "device.times") ?? [:]
+        all["\(k).\(d.id)"] = v
+        UserDefaults.standard.set(all, forKey: "device.times")
+    }
+    private func forgetTimes() { UserDefaults.standard.removeObject(forKey: "device.times") }
+
+    /// Each tells the others what was watched since the last time.
     func sync() async {
-        guard paired, !busy, !NetState.shared.mobile else { return }
+        guard linked, !busy, !NetState.shared.mobile else { return }
         busy = true
         defer { busy = false }
-        let start = Date()
-        let mine = Watched.shared.since(sent).map { m, part, s -> [String: Any] in
-            let p = part.split(separator: ":").compactMap { Int($0) }
-            return ["t": Self.json(m), "s": p.count == 2 ? p[0] : 0, "e": p.count == 2 ? p[1] : 0, "at": s.at, "l": s.length, "d": Int64(s.date.timeIntervalSince1970 * 1000)]
+        var playing: Now?
+        for d in others {
+            let start = Date().timeIntervalSince1970
+            guard let a = try? await ask("sync", ["since": Int64(time("synced", d)), "spots": Self.told(Date(timeIntervalSince1970: time("sent", d)))], of: d, wait: 4) else { continue }
+            time("sent", d, start)
+            Self.learn(a["spots"])
+            time("synced", d, a["time"] as? Double ?? 0)
+            if playing == nil, let n = a["now"] as? [String: Any], let m = Self.match(n["t"]) {
+                playing = Now(device: d, match: m, episode: Self.episode(n), at: n["at"] as? Double ?? 0, paused: n["paused"] as? Bool ?? false)
+            }
         }
-        guard let a = try? await ask("sync", ["since": Int64(synced), "spots": mine], wait: 5) else { now = nil; return }
-        sent = start
-        for o in a["spots"] as? [[String: Any]] ?? [] {
-            guard let m = Self.match(o["t"]), let at = o["at"] as? Double, let l = o["l"] as? Double, let d = o["d"] as? Double else { continue }
-            Watched.shared.merge(m, Self.episode(o), .init(at: at, length: l, date: Date(timeIntervalSince1970: d / 1000)))
+        if now != playing { now = playing }
+    }
+    private static func told(_ since: Date) -> [[String: Any]] {
+        Watched.shared.since(since).map { m, part, s in
+            let p = part.split(separator: ":").compactMap { Int($0) }
+            return ["t": json(m), "s": p.count == 2 ? p[0] : 0, "e": p.count == 2 ? p[1] : 0, "at": s.at, "l": s.length, "d": Int64(s.date.timeIntervalSince1970 * 1000)]
+        }
+    }
+    private static func learn(_ spots: Any?) {
+        let l = spots as? [[String: Any]] ?? []
+        guard !l.isEmpty else { return }
+        for o in l {
+            guard let m = match(o["t"]), let at = o["at"] as? Double, let l = o["l"] as? Double, let d = o["d"] as? Double else { continue }
+            Watched.shared.merge(m, episode(o), .init(at: at, length: l, date: Date(timeIntervalSince1970: d / 1000)))
         }
         Watched.shared.save()
-        synced = a["time"] as? Double ?? synced
-        if let n = a["now"] as? [String: Any], let m = Self.match(n["t"]) {
-            now = Now(match: m, episode: Self.episode(n), at: n["at"] as? Double ?? 0, paused: n["paused"] as? Bool ?? false)
-        } else { now = nil }
+    }
+
+    private static func json(_ s: Source) -> [String: Any] {
+        ["url": s.url.absoluteString, "headers": s.headers, "name": s.title, "detail": s.detail, "file": s.filename ?? "", "size": s.size ?? 0, "hash": s.hash ?? "",
+         "group": s.group ?? "", "from": s.from, "addon": s.addon, "subtitles": s.subtitles.map { ["url": $0.url.absoluteString, "lang": $0.language, "label": $0.name ?? ""] }]
+    }
+    private static func json(_ p: PlayerModel, whole: Bool) -> [String: Any]? {
+        guard p.stage == .on else { return nil }
+        var j: [String: Any] = ["t": json(p.match), "s": p.episode?.season ?? 0, "e": p.episode?.number ?? 0, "name": p.episode?.name ?? "", "at": p.clock.time, "l": p.length, "paused": p.paused]
+        if whole, let s = p.source { j["source"] = json(s) }
+        return j
     }
 
     private static func json(_ m: MediaMatch) -> [String: Any] {
@@ -204,6 +368,19 @@ final class TVLink: ObservableObject {
 
 /// One question and its answer, every message with its length before it.
 private enum Wire {
+    /// The other side of `talk`: says hello, hears one question, and answers it.
+    static func serve(_ c: NWConnection, hello: Data, _ answer: @escaping @Sendable (Data) async -> Data) async {
+        defer { c.cancel() }
+        let late = Task { try await Task.sleep(nanoseconds: 60_000_000_000); c.cancel() }
+        defer { late.cancel() }
+        do {
+            try await ready(c)
+            try await write(c, hello)
+            try await write(c, await answer(try await read(c)))
+            try await Task.sleep(nanoseconds: 300_000_000)          // the last bytes leave before the line is cut
+        } catch {}
+    }
+
     typealias Reply = (Data, @Sendable (Data) throws -> Data)
 
     static func talk(to end: NWEndpoint, wait: Double, _ answer: @escaping @Sendable (Data) throws -> Reply) async throws -> Data {
@@ -287,70 +464,74 @@ private enum PairKey {
 
 struct TVPage: View {
     @ObservedObject private var link = TVLink.shared
-    @State private var chosen: String?
+    @State private var chosen: Device?
     @State private var code = ""
     @State private var busy = false
     @State private var said: String?
     @State private var good = false
     @FocusState private var typing: Bool
 
-    private var target: String? { chosen ?? (link.found.count == 1 ? link.found[0] : nil) }
-
     var body: some View {
         Form {
-            if let name = link.name, link.paired {
+            if !link.others.isEmpty {
                 Section {
-                    LabeledContent("מחובר", value: name.replacingOccurrences(of: "Popcorn ", with: ""))
-                    Button("לשלוח שוב את התוספים וההגדרות") { send() }.disabled(busy)
-                    Button("ניתוק", role: .destructive) { link.forget(); said = nil }
-                } footer: {
-                    Text("\"הפעלה בטלוויזיה\" פותחת עכשיו את הסרט ישר בפופקורן שבסטרימר, מאותה דקה. מה שנצפה שם מופיע גם כאן.")
+                    ForEach(link.others) { d in LabeledContent { Text(d.detail) } label: { Label(d.title, systemImage: d.icon) } }
+                    if link.paired { Button("לשלוח שוב לטלוויזיה את התוספים") { send() }.disabled(busy) }
+                } header: { Text("המכשירים שלי") } footer: {
+                    Text("בנגן, הכפתור של AirPlay מעביר את הסרט לכל אחד מהם, מאותה דקה. מה שנצפה באחד מופיע גם בשאר.")
                 }
-            } else {
-                Section {
-                    if link.found.isEmpty { HStack(spacing: 10) { ProgressView(); Text("מחפש את פופקורן בטלוויזיה…").foregroundStyle(.secondary) } }
-                    ForEach(link.found, id: \.self) { n in
-                        Button { chosen = n; typing = true } label: {
-                            HStack { Text(n.replacingOccurrences(of: "Popcorn ", with: "")).foregroundStyle(.white); Spacer(); if n == target { Image(systemName: "checkmark") } }
+            }
+            Section {
+                if link.found.isEmpty { HStack(spacing: 10) { ProgressView(); Text("מחפש מכשירים…").foregroundStyle(.secondary) } }
+                ForEach(link.found) { d in
+                    Button { chosen = d; code = ""; said = nil; typing = true } label: {
+                        HStack { Label("\(d.title) · \(d.detail)", systemImage: d.icon).foregroundStyle(.white); Spacer(); if d == chosen { Image(systemName: "checkmark") } }
+                    }
+                }
+                if let chosen {
+                    TextField("הקוד שמופיע ב\(chosen.kind == .tv ? "טלוויזיה" : chosen.title)", text: $code)
+                        .keyboardType(.numberPad)
+                        .focused($typing)
+                        .font(.system(size: code.isEmpty ? 17 : 32, weight: .bold, design: .rounded).monospacedDigit())
+                        .multilineTextAlignment(.center)
+                        .onChange(of: code) { _, c in
+                            let d = String(c.filter(\.isNumber).prefix(6))
+                            if d != c { code = d } else if d.count == 6 { pair() }
                         }
-                    }
-                } header: { Text("טלוויזיות ברשת") } footer: {
-                    Text("בסטרימר: פופקורן ← הגדרות ← חיבור לאייפון. שם יופיע קוד. שני המכשירים צריכים להיות באותה רשת Wi‑Fi.")
                 }
-                if target != nil {
-                    Section("הקוד שבטלוויזיה") {
-                        TextField("000000", text: $code)
-                            .keyboardType(.numberPad)
-                            .focused($typing)
-                            .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
-                            .multilineTextAlignment(.center)
-                            .environment(\.layoutDirection, .leftToRight)
-                            .onChange(of: code) { _, c in
-                                let d = String(c.filter(\.isNumber).prefix(6))
-                                if d != c { code = d } else if d.count == 6 { pair() }
-                            }
-                    }
-                }
+            } header: { Text("חיבור למכשיר אחר") } footer: {
+                Text("בטלוויזיה: פופקורן ← הגדרות ← חיבור לאייפון. באייפד או באייפון: באותו עמוד כמו כאן, \"הצגת קוד\". צריך אותה רשת Wi‑Fi.")
+            }
+            Section {
+                if let c = link.code {
+                    Text(c.prefix(3) + " " + c.suffix(3)).font(.system(size: 44, weight: .heavy, design: .rounded).monospacedDigit()).frame(maxWidth: .infinity).environment(\.layoutDirection, .leftToRight)
+                        .accessibilityLabel(c.map(String.init).joined(separator: " "))
+                } else { Button("הצגת קוד") { link.showCode() } }
+            } header: { Text("לחבר מכשיר אחר אל זה") } footer: {
+                Text("מקלידים את הקוד במכשיר השני. מכשיר חדש מקבל לבד גם את התוספים וההגדרות, וגם את הטלוויזיה.")
             }
             if busy { HStack(spacing: 10) { ProgressView(); Text("מחבר…").foregroundStyle(.secondary) } }
             if let said { Text(said).font(.callout).foregroundStyle(good ? Color.green : Color.red) }
+            if !link.others.isEmpty { Section { Button("ניתוק מכל המכשירים", role: .destructive) { link.forget(); said = nil } } }
         }
-        .navigationTitle("הטלוויזיה")
+        .navigationTitle("המכשירים שלי")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { link.look(true) }
         .onDisappear { link.look(false) }
+        .onChange(of: link.joined) { _, _ in good = true; said = "מחובר"; Haptics.strong() }
     }
 
     private func pair() {
-        guard !busy, let target else { return }
+        guard !busy, let chosen else { return }
         busy = true
         said = nil
         typing = false
         Task {
             do {
-                let n = try await link.pair(target, code: code)
+                let n = try await link.pair(chosen, code: code)
                 good = true
-                said = n == 0 ? "מחובר. כשיהיו כאן תוספים, אפשר לשלוח אותם לטלוויזיה מהעמוד הזה." : n == 1 ? "מחובר, והתוסף עבר לטלוויזיה" : "מחובר, ו-\(n) תוספים עברו לטלוויזיה"
+                said = n == 0 ? "מחובר" : n == 1 ? "מחובר, עם תוסף אחד" : "מחובר, עם \(n) תוספים"
+                self.chosen = nil
                 Haptics.strong()
             } catch { good = false; said = error.localizedDescription }
             code = ""
@@ -370,7 +551,7 @@ struct TVPage: View {
 
 // MARK: - "it plays on the TV"
 
-/// A line above the page while something plays on the TV: one tap, and it goes on here.
+/// A line above the page while something plays on another device: one tap, and it goes on here.
 struct TVNowBar: View {
     @ObservedObject private var link = TVLink.shared
     @State private var hidden: String?
@@ -379,9 +560,9 @@ struct TVNowBar: View {
     var body: some View {
         if let n = link.now, hidden != key(n) {
             HStack(spacing: 12) {
-                Image(systemName: "tv").font(.system(size: 17, weight: .semibold))
+                Image(systemName: n.device.icon).font(.system(size: 17, weight: .semibold))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("מתנגן בטלוויזיה").font(.caption2).foregroundStyle(.white.opacity(0.65))
+                    Text(n.device.kind == .tv ? "מתנגן בטלוויזיה" : "מתנגן ב\(n.device.title)").font(.caption2).foregroundStyle(.white.opacity(0.65))
                     Text([n.match.title, n.episode?.label].compactMap { $0 }.joined(separator: " · ")).font(.subheadline.weight(.semibold)).lineLimit(1)
                 }
                 Spacer(minLength: 4)

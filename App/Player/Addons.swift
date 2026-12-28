@@ -184,6 +184,18 @@ final class AddonStore: ObservableObject {
         save()
     }
 
+    /// From the owner's other device: the same add-ons, in the same order. What doesn't answer now is taken as it was there.
+    func take(_ list: [[String: Any]]) async {
+        for o in list {
+            guard let url = (o["address"] as? String).flatMap(Self.manifest), !addons.contains(where: { $0.address == url }) else { continue }
+            guard var new = try? await Self.read(url) else { continue }
+            new.on = o["on"] as? Bool ?? true
+            new.role = (o["role"] as? String).flatMap(AddonKind.init)
+            addons.append(new)
+        }
+        save()
+    }
+
     /// The manifests may have changed since.
     func refresh() async {
         for a in addons {

@@ -8,6 +8,7 @@ final class PlayerCenter: ObservableObject {
     @Published var request: PlayRequest?
     @Published var settings = false
     @Published var noAddons: MediaMatch?
+    weak var model: PlayerModel?                // what plays now
 
     func play(_ m: MediaMatch, episode: Episode? = nil, choose: Bool = false) {
         Haptics.click()
@@ -17,11 +18,17 @@ final class PlayerCenter: ObservableObject {
         }
         request = PlayRequest(match: m, episode: episode, choose: choose)
     }
-    /// What played on the TV goes on here.
+    /// What played on another device goes on here.
     func go(_ r: PlayRequest) {
         Haptics.strong()
         settings = false
-        request = r
+        guard request != nil else { return request = r }
+        // Another film is open: it leaves first.
+        model?.closing = true
+        Task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            request = r
+        }
     }
 }
 
@@ -39,6 +46,8 @@ private struct PlayerHost: ViewModifier {
             .animation(.spring(response: 0.4, dampingFraction: 0.85), value: TVLink.shared.now)
             .task(id: phase) {
                 // What the TV did meanwhile, and what it plays now. Only while someone looks.
+                TVLink.shared.present(phase == .active)
+                if phase == .active { try? await Task.sleep(nanoseconds: 1_500_000_000) }      // the others are found first
                 while phase == .active && !Task.isCancelled {
                     if center.request == nil { await TVLink.shared.sync() }
                     try? await Task.sleep(nanoseconds: 25_000_000_000)
@@ -103,14 +112,13 @@ struct PlayerPage: View {
     @State private var before = 1.0             // the speed before a long press
 
     @State private var fastLocked = false
-    @State private var askTV = false
     @State private var beside = false           // there is room for a panel next to the picture
     /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
     private var card: Panel? { beside && sheet == .sources ? sheet : nil }
-    private var menu: Panel? { sheet == .words || sheet == .sound ? sheet : nil }
+    private var menu: Panel? { sheet == .words || sheet == .sound || sheet == .devices ? sheet : nil }
     private var keysOn: Bool { shown && !locked && !curtain && card == nil && sheet != .episodes }
 
-    enum Panel: String, Identifiable { case sources, words, sound, episodes; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case sources, words, sound, episodes, devices; var id: String { rawValue } }
     private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
 
     init(request: PlayRequest) { _model = StateObject(wrappedValue: PlayerModel(request)) }
@@ -124,7 +132,7 @@ struct PlayerPage: View {
                 if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes)
                         .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? 300 : 0) }
                 FingerPad(tell: finger).accessibilityHidden(true)
-                if model.waiting && model.stage == .on { Filling(clock: model.clock) }
+                if model.waiting && model.stage == .on { Filling(clock: model.clock, net: model.net) }
                 feedback
                 // Always there, and only fades: what is taken off the page goes at once, and that hurts the eyes.
                 keys(g.size, Self.edges)
@@ -161,12 +169,6 @@ struct PlayerPage: View {
             if !Pad.on { PopcornDelegate.turns = [.landscape, .portrait] }
             rest()
         }
-        .alert("להמשיך בטלוויזיה?", isPresented: $askTV) {
-            Button("להמשיך") { toTV() }
-            Button("ביטול", role: .cancel) {}
-        } message: {
-            Text("\([model.title, model.episode?.label].compactMap { $0 }.joined(separator: ", ")) ימשיך מהדקה \(clockText(model.clock.time)), והנגן כאן ייסגר.")
-        }
         .onChange(of: keysOn) { _, on in if on { model.peekReady() } }
         .onChange(of: model.wordsHere) { _, _ in tellWords() }
         .onChange(of: curtain) { _, on in if !on { tellWords() } }
@@ -185,18 +187,28 @@ struct PlayerPage: View {
     /// Right above the two keys that open it. The film and the keys stay as they are.
     private func smallMenu(_ p: Panel, _ size: CGSize) -> some View {
         let wide = size.width > size.height, side = max(20, max(Self.edges.left, Self.edges.right) + (wide ? 12 : 0)), foot = wide ? 78 : Self.edges.bottom + 64
-        return ZStack(alignment: .bottomTrailing) {
+        let top = wide ? 74 : Self.edges.top + 58
+        return ZStack(alignment: p == .devices ? .topTrailing : .bottomTrailing) {
             outside
-            Group { if p == .words { WordsMenu(model: model) } else { SoundMenu(model: model) } }
+            if p == .devices {
+                DevicesMenu(model: model, gone: leave)
+                    .environment(\.layoutDirection, .rightToLeft)
+                    .frame(width: 290)
+                    .frame(maxHeight: min(420, size.height - top - 18), alignment: .top)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.trailing, side)
+                    .padding(.top, top)
+            } else { Group { if p == .words { WordsMenu(model: model) } else { SoundMenu(model: model) } }
                 .environment(\.layoutDirection, .rightToLeft)
                 .frame(width: 290)
                 .frame(maxHeight: min(460, size.height - foot - 18), alignment: .bottom)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.trailing, side)
                 .padding(.bottom, foot)
+            }
         }
         .frame(width: size.width, height: size.height)
-        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: 0.92, y: 0.86)).combined(with: .opacity))
+        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
     }
 
     private func episodes(_ size: CGSize) -> some View {
@@ -266,12 +278,6 @@ struct PlayerPage: View {
     }
     private static var upright: Bool {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation.isPortrait ?? true
-    }
-
-    private func toTV() {
-        Handoff.shared.toTV(model.match, episode: model.episode, at: model.clock.time, source: model.source, words: model.picked, delay: model.delay) { ok in
-            if ok { leave() } else { model.say("צריך את האפליקציה שלט, בגרסה האחרונה") }
-        }
     }
 
     private func leave() {
@@ -485,7 +491,7 @@ struct PlayerPage: View {
                     }
                     if model.stage == .on {
                         HStack(spacing: 0) {
-                            bare("tv", "להמשיך בטלוויזיה") { askTV = true }
+                            bare("airplayvideo", "העברה למכשיר אחר") { sheet = .devices }
                             bare(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
                             if model.engine?.floats == true { bare("pip.enter", "חלון צף") { model.float() } }
                         }
@@ -625,10 +631,20 @@ private struct Words: View {
 /// It stopped to load: how much of what it waits for is here.
 private struct Filling: View {
     @ObservedObject var clock: PlayerClock
+    let net: PlayerModel.Net
     var body: some View {
         VStack(spacing: 10) {
             ProgressView().controlSize(.large).tint(.white)
             if clock.filled > 0 && clock.filled < 100 { Text("\(clock.filled)%").font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white).shadow(color: .black, radius: 4) }
+            // What is wrong, instead of a circle that turns with no reason.
+            if net != .fine {
+                HStack(spacing: 8) {
+                    Image(systemName: net == .gone ? "wifi.slash" : "wifi.exclamationmark")
+                    Text(net == .gone ? "אין אינטרנט. ממשיך לבד כשהוא יחזור" : "האינטרנט חלש, אוסף קצת קדימה")
+                }
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 38).plateKey(Capsule())
+                .environment(\.layoutDirection, .rightToLeft)
+            }
         }
         .allowsHitTesting(false)
     }
@@ -931,6 +947,67 @@ private struct MenuRow: View {
     }
 }
 private struct MenuLine: View { var body: some View { Rectangle().fill(.white.opacity(0.14)).frame(height: 0.7).padding(.horizontal, 20).padding(.vertical, 6) } }
+
+/// Where the film goes on: the same key and the same small card as Apple's own.
+private struct DevicesMenu: View {
+    @ObservedObject var model: PlayerModel
+    let gone: () -> Void
+    @ObservedObject private var link = TVLink.shared
+    @State private var busy: String?
+    @State private var trouble: String?
+
+    var body: some View {
+        MenuBox {
+            MenuTitle(text: "איפה לצפות")
+            row(Device.mine.icon, Pad.on ? "האייפד הזה" : "האייפון הזה", nil, on: true, busy: false) {}
+            // Without a TV that is known here, the remote still knows one.
+            if !link.paired { row("tv", "הטלוויזיה", "דרך אפליקציית השלט", on: false, busy: busy == "remote") { send(nil) } }
+            ForEach(link.others) { d in row(d.icon, d.title, d.detail, on: false, busy: busy == d.id) { send(d) } }
+            if let trouble { Text(trouble).font(.system(size: 13)).foregroundStyle(.orange).padding(.horizontal, 20).padding(.vertical, 8).fixedSize(horizontal: false, vertical: true) }
+            else if !link.others.contains(where: { $0.kind != .tv }) {
+                Text(Pad.on ? "אייפון מופיע כאן כשפופקורן פתוח בו, אחרי חיבור אחד בהגדרות." : "אייפד מופיע כאן כשפופקורן פתוח בו, אחרי חיבור אחד בהגדרות.")
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.45)).padding(.horizontal, 20).padding(.vertical, 8).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row(_ icon: String, _ name: String, _ more: String?, on: Bool, busy: Bool, _ action: @escaping () -> Void) -> some View {
+        Button { Haptics.tick(); action() } label: {
+            HStack(spacing: 13) {
+                Image(systemName: icon).font(.system(size: 19)).frame(width: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                    if let more { Text(more).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).lineLimit(1) }
+                }
+                Spacer(minLength: 0)
+                if busy { ProgressView().tint(.white) } else if on { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)) }
+            }
+            .foregroundStyle(.white).padding(.horizontal, 18).frame(minHeight: 52).contentShape(Rectangle())
+        }
+        .buttonStyle(TileStyle())
+        .disabled(self.busy != nil)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func send(_ d: Device?) {
+        busy = d?.id ?? "remote"
+        trouble = nil
+        let done: (Bool) -> Void = { ok in
+            busy = nil
+            if ok { gone() } else { trouble = "לא עבר לטלוויזיה. צריך שפופקורן יהיה פתוח בה, או את אפליקציית השלט באייפון." }
+        }
+        guard let d, d.kind != .tv else {
+            return Handoff.shared.toTV(model.match, episode: model.episode, at: model.clock.time, source: model.source, words: model.picked, delay: model.delay, done: done)
+        }
+        Task {
+            do {
+                try await TVLink.shared.play(model.match, episode: model.episode, at: model.clock.time, source: model.source, on: d)
+                Haptics.strong()
+                done(true)
+            } catch { busy = nil; trouble = error.localizedDescription }
+        }
+    }
+}
 
 private struct SoundMenu: View {
     @ObservedObject var model: PlayerModel

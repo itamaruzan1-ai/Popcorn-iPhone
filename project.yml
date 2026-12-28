@@ -47,7 +47,7 @@ targets:
         UIBackgroundModes: [audio]
         UIViewControllerBasedStatusBarAppearance: true
         NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
-        NSLocalNetworkUsageDescription: "כדי להעביר סרטים לפופקורן שבטלוויזיה, ולנגן מתוספים שרצים ברשת הביתית"
+        NSLocalNetworkUsageDescription: "כדי להעביר סרטים בין האייפון, האייפד והטלוויזיה, ולנגן מתוספים שרצים ברשת הביתית"
         NSBonjourServices: [_popcorn._tcp]
         UIUserInterfaceStyle: Dark
         UIStatusBarStyle: UIStatusBarStyleLightContent

@@ -23,7 +23,7 @@ struct PlayRequest: Identifiable, Equatable {
     var choose = false                  // show the sources first
     var at: Double? = nil               // from the TV: the moment, and the very source that played there
     var source: Source? = nil
-    var id: String { match.id + (episode?.id ?? "") }
+    let id = UUID()
 }
 
 /// Only what changes many times a second, so that the rest of the page isn't drawn again with it.
@@ -45,6 +45,8 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var episode: Episode?
     @Published private(set) var stage: Stage = .looking
     @Published private(set) var sources: [Source] = []
+    enum Net { case fine, weak, gone }
+    @Published private(set) var net = Net.fine                  // the network itself, whatever the source is
     @Published private(set) var pending = 0                     // add-ons that haven't answered yet
     @Published private(set) var remark: String?                 // a passing word: "עובר למקור הבא"
     @Published private(set) var tried = 0                       // how many sources were started this time
@@ -116,6 +118,9 @@ final class PlayerModel: ObservableObject {
     private var begun = Date()
     private var work: Task<Void, Never>?
     private var guardian: Task<Void, Never>?
+    private var doubting: Task<Void, Never>?    // the network is being asked, before a source is blamed
+    private var calm = Date.distantPast         // until then nothing is changed again only because it is slow
+    private var waits = 0                       // how many times a slow start got more time
     private var words: Task<Void, Never>?
     private var chosenWords = false             // by hand: nothing is chosen instead
     @Published private(set) var broken: [String: String] = [:]      // files of words that didn't open, and why
@@ -134,6 +139,7 @@ final class PlayerModel: ObservableObject {
         episode = r.episode
         open(choose: r.source == nil && (r.choose || !Prefs.auto), from: r.at, given: r.source)
         phone()
+        PlayerCenter.shared.model = self
     }
 
     var type: String { match.type }
@@ -146,6 +152,8 @@ final class PlayerModel: ObservableObject {
     private func open(choose: Bool, from: Double? = nil, given: Source? = nil) {
         work?.cancel()
         patience?.cancel()
+        doubting?.cancel()
+        doubting = nil
         stage = .looking
         unanswered = []
         answers = [:]
@@ -170,6 +178,7 @@ final class PlayerModel: ObservableObject {
         delay = 0
         clock.words = ""
         if let given { play(given, from: from, chosen: true) }          // it plays at once, and the rest is looked for meanwhile
+        if NetState.shared.mobile { Task { _ = await NetState.shared.measure(match.poster) } }      // so that the first choice already fits
         work = Task {
             guard AddonStore.shared.addons.contains(where: \.on) else {
                 stage = .trouble("עוד אין תוספים. מוסיפים אותם בהגדרות של פופקורן.")
@@ -180,8 +189,7 @@ final class PlayerModel: ObservableObject {
             let known = await number()
             await facts
             guard let imdb = known else {
-                if !Task.isCancelled { stage = .trouble("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.") }
-                return
+                return await giveUp("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.", choose: choose)
             }
             root = [imdb.hasPrefix("tt") ? imdb : nil, match.tmdb.map { "tmdb:\($0)" }].compactMap { $0 }
             ids = numbers(episode)
@@ -210,10 +218,25 @@ final class PlayerModel: ObservableObject {
             pending = 0
             unanswered = []
             if let s = best() { play(s, from: held) } else {
-                stage = .trouble(!silent.isEmpty ? "אין תשובה מ-\(silent.joined(separator: ", "))"
-                                 : torrents > 0 ? "יש רק מקורות טורנט, והם לא נתמכים" : "לא נמצאו מקורות")
+                await giveUp(!silent.isEmpty ? "אין תשובה מ-\(silent.joined(separator: ", "))"
+                             : torrents > 0 ? "יש רק מקורות טורנט, והם לא נתמכים" : "לא נמצאו מקורות", choose: choose)
             }
         }
+    }
+
+    /// Without a network nothing is found, and that says nothing about the film. It is looked for again by itself when the network is back.
+    private func giveUp(_ why: String, choose: Bool) async {
+        guard !Task.isCancelled else { return }
+        if await NetState.shared.measure(match.poster) != nil {
+            if !Task.isCancelled { stage = .trouble(why) }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        net = .gone
+        await NetState.shared.back(match.poster)
+        guard !Task.isCancelled else { return }
+        net = .fine
+        open(choose: choose, from: held)
     }
 
     private func numbers(_ e: Episode?) -> [String] { root.map { r in r + (e.map { ":\($0.season):\($0.number)" } ?? "") } }
@@ -402,6 +425,7 @@ final class PlayerModel: ObservableObject {
     /// It will play without stopping, as far as is known. A film isn't even: its busy parts take more than its average.
     private func fits(_ s: Source) -> Bool {
         guard !tooHeavy(s) else { return false }
+        if let w = NetState.shared.weak, let r = rate(s), r * 1.25 > w { return false }
         guard let r = rate(s), let c = Self.carries(s.kind) else { return true }
         return r * 1.35 < c
     }
@@ -410,6 +434,7 @@ final class PlayerModel: ObservableObject {
         measured += 1
         guard let k = source?.kind, measured >= 8, Date().timeIntervalSince(told) > 10 else { return }
         told = Date()
+        if net == .weak, clock.buffered - clock.time > 45 { net = .fine; engine?.patient(4) }
         Self.carried(Self.carries(k).map { $0 * 0.6 + clock.speed * 0.4 } ?? clock.speed, k)
     }
     /// 0: it will stop, 1: just enough, 2: more than enough.
@@ -445,25 +470,108 @@ final class PlayerModel: ObservableObject {
         stalls = (stalls + [Date()]).filter { Date().timeIntervalSince($0) < 120 }
         guard stalls.count >= 2 else { return }
         stalls = []
-        let now = rate(s) ?? 0, most = speed > 50_000 ? min(now * 0.7, speed * 0.85) : now * 0.6
-        guard now > 0 else { return say("הרשת איטית למקור הזה") }
-        Self.heavy = (now, s.kind, Date())
-        // A dub stays a dub, and what was chosen by hand stays with its add-on.
-        let lighter = sources.filter { o in
+        doubt(stalled: true)
+    }
+
+    /// Before a source is blamed, the network itself is asked. When it is the network, going from source to source helps nobody: once to a
+    /// lighter one, if there is, and from then on the film stays, and collects more ahead before it goes on.
+    /// `dead`: the engine gave up, so staying means starting again. `stalled`: it plays, and stops now and then.
+    private func doubt(dead: Bool = false, stalled: Bool = false) {
+        guard let s = source, doubting == nil || dead else { return }
+        guardian?.cancel()
+        doubting?.cancel()
+        doubting = Task {
+            let v = await NetState.shared.measure(match.poster)
+            guard !Task.isCancelled, source == s else { return }
+            doubting = nil
+            let stuck = dead || waiting || stage == .starting
+            guard let v else {
+                guard stuck else { return }
+                return await lost(s)
+            }
+            guard stuck || stalled else { return }
+            let all = v + clock.speed, need = rate(s) ?? 0
+            if v < NetState.plenty, need > 0 ? all < need * 1.2 : v < 500_000 { return thin(s, all, dead) }
+            if stage == .starting, !dead, v < 700_000, waits < 3 {          // only slow to begin
+                waits += 1
+                net = .weak
+                return watchOver(30)
+            }
+            // On a weak line a cut says little about the source: it is tried again a few times, each time a little later.
+            if dead, v < NetState.plenty, waits < 3 {
+                waits += 1
+                net = .weak
+                let at = clock.time
+                try? await Task.sleep(nanoseconds: UInt64(waits) * 1_000_000_000)
+                guard !Task.isCancelled, source == s else { return }
+                return play(s, from: at, chosen: ownChoice)
+            }
+            net = .fine
+            if stalled { slowSource(s) } else { fail() }
+        }
+    }
+
+    /// No network at all. The same source goes on from the same place when it is back.
+    private func lost(_ s: Source) async {
+        let at = clock.time
+        net = .gone
+        doubting = Task {
+            await NetState.shared.back(match.poster)
+            guard !Task.isCancelled, source == s else { return }
+            doubting = nil
+            net = .fine
+            say("האינטרנט חזר")
+            play(s, from: at, chosen: ownChoice)
+        }
+    }
+
+    /// A network that is too weak for this source.
+    private func thin(_ s: Source, _ speed: Double, _ dead: Bool) {
+        net = .weak
+        let at = clock.time
+        if Date() > calm {
+            calm = Date().addingTimeInterval(900)
+            if let n = lighter(s, than: speed * 0.75) {
+                say("האינטרנט חלש, עובר לגרסה קלה ונשאר בה")
+                return play(n, from: at, chosen: ownChoice)
+            }
+        }
+        waits += 1
+        if waits > 5 { return fail() }
+        if dead { play(s, from: at, chosen: ownChoice) } else { engine?.patient(25); watchOver(90) }
+    }
+
+    /// The best that fits, else the lightest there is, as long as it is much lighter. A dub stays a dub, and what was chosen by hand stays with its add-on.
+    private func lighter(_ s: Source, than most: Double) -> Source? {
+        let now = rate(s) ?? .infinity
+        let all = sources.filter { o in
             !failed.contains(o.id) && !o.facts.slow && !o.facts.fake && o.verdict != .wrong && !otherSound(o) && o != s && (rate(o) ?? .infinity) < now * 0.75
                 && (!wanted(s) || o.facts.dub) && (!ownChoice || (o.from == s.from && o.facts.dub == s.facts.dub))
         }
-        let light = lighter.filter { (rate($0) ?? .infinity) <= most }
-        guard let n = steps.lazy.compactMap({ step in Self.finest(light.filter { step.from.contains($0.from) && (!step.dub || $0.facts.dub) }) }).first
-                ?? lighter.min(by: { (rate($0) ?? 0) < (rate($1) ?? 0) }) else { return say("הרשת איטית למקור הזה, ואין קל יותר") }
-        say("הרשת איטית למקור הזה, עובר לקל יותר")
+        let light = all.filter { (rate($0) ?? .infinity) <= most }
+        return steps.lazy.compactMap({ step in Self.finest(light.filter { step.from.contains($0.from) && (!step.dub || $0.facts.dub) }) }).first
+            ?? all.filter { (rate($0) ?? .infinity) < now * 0.6 }.min { (rate($0) ?? 0) < (rate($1) ?? 0) }
+    }
+
+    /// The network is fine, and still this source stops: its own server is slow.
+    private func slowSource(_ s: Source) {
+        guard Date() > calm else { engine?.patient(20); return }
+        calm = Date().addingTimeInterval(600)
+        let speed = clock.speed
+        let now = rate(s) ?? 0, most = speed > 50_000 ? min(now * 0.7, speed * 0.85) : now * 0.6
+        guard now > 0 else { engine?.patient(20); return }
+        Self.heavy = (now, s.kind, Date())
+        guard let n = lighter(s, than: most) else { engine?.patient(20); return say("המקור הזה איטי, ואין קל יותר") }
+        say("המקור הזה איטי, עובר לקל יותר")
         play(n, from: clock.time)
     }
 
     // MARK: playing
 
     func play(_ s: Source, from: Double? = nil, chosen: Bool = false) {
-        if source != s || stage == .on { tried += 1 }
+        if source != s { tried += 1; waits = 0 }
+        doubting?.cancel()
+        doubting = nil
         way = nil
         ownChoice = chosen || (ownChoice && source == s)
         soundSet = false
@@ -499,6 +607,7 @@ final class PlayerModel: ObservableObject {
         (engine as? MPVEngine)?.prefer(wanted(s) ? "he" : Prefs.original ? original : "")
         engine?.load(s.url, headers: s.headers, at: at)
         engine?.speed(rate)
+        engine?.patient(net == .weak ? 25 : 4)
         engine?.fill(filled)
         engine?.subtitles(style, delay: delay)
         watchOver(30)
@@ -528,7 +637,7 @@ final class PlayerModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 if Task.isCancelled { return }
             }
-            fail()
+            doubt()
         }
     }
 
@@ -631,7 +740,7 @@ final class PlayerModel: ObservableObject {
         case .waiting(let on):
             guard waiting != on else { return }
             waiting = on
-            if stage == .on { if on { watchOver(40) } else { guardian?.cancel() } }
+            if stage == .on { if on { watchOver(net == .weak ? 90 : 40) } else { guardian?.cancel(); waits = 0 } }
         case .paused(let on):
             paused = on
             last = Date()
@@ -646,7 +755,7 @@ final class PlayerModel: ObservableObject {
         case .floating(let on): floating = on; settle()
         case .note(let s): say(s)
         case .ended: finished()
-        case .failed: fail()
+        case .failed: doubt(dead: true)
         }
     }
 
@@ -682,7 +791,7 @@ final class PlayerModel: ObservableObject {
             if stage == .starting { passNotice() }
             return
         }
-        if clock.time < length * 0.8 { return fail() }          // the source was cut off in the middle
+        if clock.time < length * 0.8 { return doubt(dead: true) }          // the source was cut off in the middle
         Watched.shared.put(match, episode, at: length, length: length, minutes: 0)
         Watched.shared.save()
         if let n = next {
@@ -964,6 +1073,7 @@ final class PlayerModel: ObservableObject {
         work?.cancel()
         patience?.cancel()
         guardian?.cancel()
+        doubting?.cancel()
         words?.cancel()
         fitter?.cancel()
         glimpse.close()
