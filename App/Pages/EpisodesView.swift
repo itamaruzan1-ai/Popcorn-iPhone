@@ -9,6 +9,7 @@ struct EpisodesView: View {
     let scrollTo: (String) -> Void
     let play: (Episode) -> Void
     @Environment(\.openTitle) private var title
+    @ObservedObject private var watched = Watched.shared
 
     @State private var season: Int
     @State private var picked = false           // chose a season by hand
@@ -115,6 +116,7 @@ struct EpisodesView: View {
                                 .background(Circle().fill(.black.opacity(0.55)))
                         }
                     }
+                    .overlay { if let title { EpisodeProgress(match: title, episode: e) } }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay {
                         if e.id == last?.id {
@@ -126,7 +128,7 @@ struct EpisodesView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                    Text(detail(e)).font(.caption).foregroundStyle(.secondary)
+                    Text(title.flatMap { GoOn.left($0, e) } ?? detail(e)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
             }

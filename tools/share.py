@@ -35,12 +35,14 @@ put('WatchTodayView.swift',get('UI/WatchTodayView.swift'),
 )
 m=get('UI/MovieSearchView.swift')
 put('TitlePage.swift','import SwiftUI\n\n'+cut(m,'/// A movie or series before playing it','private struct FavoriteDrop'),
- ('busy ? "מפעיל…" : "הפעלה בטלוויזיה"','busy ? "פותח…" : "הפעלה"'),
+ ('Text(busy ? "מפעיל…" : "הפעלה בטלוויזיה").lineLimit(1).minimumScaleFactor(0.8)','GoOnLabel(match: match, busy: busy)'),
  ('                .disabled(busy)\n                if !seasons.isEmpty && Store.shared.useADB {','                .disabled(busy)\n                MoreKey(match: match, size: 54)\n                if !seasons.isEmpty {'),
  ('                    .id("episodes")\n','                    .environment(\\.openTitle, match)\n                    .id("episodes")\n'))
 put('EpisodesView.swift',get('UI/EpisodesView.swift'),('האחרון שהשלט ראה','האחרון שפתחת'),('a tap plays that episode on the TV.\n/// Shown only when asked for (the button next to Play): Nuvio itself remembers where you stopped.','a tap plays it.\n/// Shown only when asked for (the button next to the main one).'))
 e=open(O+'Pages/EpisodesView.swift').read()
-put('EpisodesView.swift',e,('        .disabled(busy || !e.aired)\n','        .disabled(busy || !e.aired)\n        .contextMenu {\n            if e.aired, let title { EpisodeMenu(match: title, episode: e) }\n        }\n'),('    let play: (Episode) -> Void\n\n','    let play: (Episode) -> Void\n    @Environment(\\.openTitle) private var title\n\n'))
+put('EpisodesView.swift',e,('        .disabled(busy || !e.aired)\n','        .disabled(busy || !e.aired)\n        .contextMenu {\n            if e.aired, let title { EpisodeMenu(match: title, episode: e) }\n        }\n'),('    let play: (Episode) -> Void\n\n','    let play: (Episode) -> Void\n    @Environment(\\.openTitle) private var title\n    @ObservedObject private var watched = Watched.shared\n\n'),
+ ('                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))\n','                    .overlay { if let title { EpisodeProgress(match: title, episode: e) } }\n                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))\n'),
+ ('Text(detail(e))','Text(title.flatMap { GoOn.left($0, e) } ?? detail(e))'))
 put('Trailer.swift',get('UI/Trailer.swift'),('    @State private var volumeWasOn = false\n',''),('com.gabriel.tvremote','com.gabriel.popcorn'),
  (cut(get('UI/Trailer.swift'),'        .onAppear {\n            // Meanwhile','    }\n}\n\nprivate struct YouTubePlayer'),''))
 l=get('Model/MediaLauncher.swift')

@@ -310,7 +310,8 @@ final class PlayerModel: ObservableObject {
     /// The episode to go on with: the one that was stopped, or the one opened last, or the first.
     private func start() async -> Episode? {
         guard let id = match.tmdb else { return nil }
-        let at = Episodes.last(show: id) ?? Episode(season: 1, number: 1)
+        if let e = await GoOn.episode(match) { return e }
+        let at = Episode(season: 1, number: 1)
         return await Episodes.load(show: id, season: at.season)?.first { $0.number == at.number } ?? at
     }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// What was watched in the player here, and where it stopped. The pages learn from it as the remote's do from the TV.
 @MainActor
-final class Watched {
+final class Watched: ObservableObject {
     static let shared = Watched()
 
     struct Spot: Codable {
@@ -30,6 +30,7 @@ final class Watched {
 
     private(set) var entries: [String: Entry] = [:]
     private(set) var changes = 0
+    @Published private(set) var stamp = 0       // grows when something was written down, for the pages that show it
     private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("watched.json")
 
     init() {
@@ -75,6 +76,7 @@ final class Watched {
     }
 
     func save() {
+        stamp += 1
         if entries.count > 400 {
             for (k, _) in entries.sorted(by: { $0.value.last < $1.value.last }).prefix(entries.count - 400) { entries[k] = nil }
         }

@@ -100,7 +100,7 @@ struct TitlePage: View {
                 PlayKey(match: match, play: { play(nil) }) {
                     HStack(spacing: 10) {
                         if busy { ProgressView().tint(.black) } else { Image(systemName: "play.fill") }
-                        Text(busy ? "פותח…" : "הפעלה").lineLimit(1).minimumScaleFactor(0.8)
+                        GoOnLabel(match: match, busy: busy)
                     }
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.black)
