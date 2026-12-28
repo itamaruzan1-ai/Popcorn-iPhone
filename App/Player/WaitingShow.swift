@@ -24,7 +24,7 @@ struct WaitingShow: View {
         switch model.stage {
         case .looking: return "מחפש מקורות…"
         case .choosing: return "איזה מקור להפעיל?"
-        case .starting: return model.tried > 1 ? "מנסה מקור \(model.tried)…" : "מפעיל…"
+        case .starting: return model.way ?? (model.tried > 1 ? "מנסה מקור \(model.tried)…" : "מפעיל…")
         case .on: return "מתחיל! צפייה נעימה"
         case .trouble(let t): return t
         }

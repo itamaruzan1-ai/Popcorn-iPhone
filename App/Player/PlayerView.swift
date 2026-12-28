@@ -938,15 +938,20 @@ private struct SoundMenu: View {
         guard let s else { return "" }
         return [s.facts.quality, s.sizeText, s.kind == .telegram ? "מטלגרם" : s.addon].compactMap { $0 }.joined(separator: " · ")
     }
+    private func unsaid(_ t: Track) -> Bool { t.language.isEmpty || t.language == "und" }
+    /// Many files, mostly from Telegram, don't say which language they speak.
+    private func name(_ t: Track, _ i: Int, of n: Int) -> String { !unsaid(t) ? Language.name(t.language) : n == 1 ? "פס הקול של הסרטון" : "פס קול \(i + 1)" }
     var body: some View {
         MenuBox {
             MenuTitle(text: "קול")
             let sounds = model.tracks.filter { $0.kind == .audio }
             if sounds.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
-            ForEach(sounds) { t in MenuRow(name: Language.name(t.language), more: t.name, on: t.on) { model.pick(t) } }
+            // One track that doesn't say its language, in a dubbed file: the line below says it all.
+            let plain = model.isDubbed && sounds.count == 1 && unsaid(sounds[0])
+            if !plain { ForEach(Array(sounds.enumerated()), id: \.element.id) { i, t in MenuRow(name: name(t, i, of: sounds.count), more: t.name, on: t.on) { model.pick(t) } } }
             // Only where there really is one.
             if model.isDubbed {
-                MenuLine()
+                if !plain { MenuLine() }
                 MenuRow(name: "דיבוב לעברית", more: said(model.source), on: true) {}
                 MenuRow(name: "חזרה לשמע המקורי") { model.playUndubbed() }
             } else if let d = model.dubbed {

@@ -256,6 +256,8 @@ final class PlayerModel: ObservableObject {
     // MARK: the Hebrew dub
 
     private var undubbed: Source?               // what played before the dub, to go back to
+    /// What the owner asked for, said while it loads. It isn't "another try".
+    @Published private(set) var way: String?
     var isDubbed: Bool { source?.facts.dub == true }
     /// The best dubbed file of exactly this film or episode, by the same rules as the automatic choice. Only when its own name says so,
     /// and never for what was made in Hebrew.
@@ -268,16 +270,16 @@ final class PlayerModel: ObservableObject {
     func playDubbed() {
         guard !isDubbed, let s = dubbed else { return }
         undubbed = source
-        say("עובר לדיבוב בעברית")
         take(s)
+        way = "עובר לדיבוב עברי…"
     }
     func playUndubbed() {
         guard isDubbed else { return }
         let there = undubbed.flatMap { u in sources.first { $0.id == u.id && !failed.contains($0.id) } }
         let plan = Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: .auto, israeli: israeli, tv: isTV, hand: nil)
         guard let s = there ?? plan.lazy.compactMap({ self.pick($0, dubs: false) }).first else { return say("לא נמצא מקור עם השמע המקורי") }
-        say("חוזר לשמע המקורי")
         take(s)
+        way = "חוזר לשמע המקורי…"
     }
 
     func again() { open(choose: false) }
@@ -462,6 +464,7 @@ final class PlayerModel: ObservableObject {
 
     func play(_ s: Source, from: Double? = nil, chosen: Bool = false) {
         if source != s || stage == .on { tried += 1 }
+        way = nil
         ownChoice = chosen || (ownChoice && source == s)
         soundSet = false
         let at = from ?? (stage == .on || stage == .starting ? clock.time : Watched.shared.spot(match, episode))
