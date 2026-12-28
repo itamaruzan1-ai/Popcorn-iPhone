@@ -317,10 +317,11 @@ private final class MPVCore: @unchecked Sendable {
         }
     }
 
+    /// What turns the film's colors into ordinary ones. From here on the frames are like those of any film, also for the phone.
     private func plainColors(_ m: OpaquePointer, _ s: inout FramePress.Shape) -> String? {
-        let profile = text(m, "current-tracks/video/dolby-vision-profile")
-        let f = DolbyColors.small(profile: profile, matrix: text(m, "video-params/colormatrix"), width: s.width, height: s.height)
-        if profile == "5", f != nil { s.pq = false; s.hlg = false }
+        let f = FilmColors.small(profile: text(m, "current-tracks/video/dolby-vision-profile"), matrix: text(m, "video-params/colormatrix"),
+                                 light: text(m, "video-params/gamma"), width: s.width, height: s.height)
+        if f?.contains("lut3d") == true { s.pq = false; s.hlg = false }
         return f
     }
 

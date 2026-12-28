@@ -120,7 +120,7 @@ private final class Peek: @unchecked Sendable {
                 if let w = Double(text("video-params/dw") ?? ""), let h = Double(text("video-params/dh") ?? ""), w > 0, h > 0 {
                     let k = 480 / max(w, h), s = (w: max(2, Int(w * k) / 2 * 2), h: max(2, Int(h * k) / 2 * 2))
                     lock.withLock { size = s }
-                    if text("vf") ?? "" == "", let f = DolbyColors.small(profile: text("current-tracks/video/dolby-vision-profile"), matrix: text("video-params/colormatrix"), width: s.w, height: s.h) {
+                    if text("vf") ?? "" == "", let f = FilmColors.small(profile: text("current-tracks/video/dolby-vision-profile"), matrix: text("video-params/colormatrix"), light: text("video-params/gamma"), width: s.w, height: s.h) {
                         mpv_set_property_string(m, "vf", f)
                     }
                 }
@@ -185,18 +185,27 @@ private final class Peek: @unchecked Sendable {
     }
 }
 
-/// Dolby Vision keeps its colors in a way only the graphics chip's side of mpv understands; made by the processor they come out
-/// green and purple. Profile 5 goes through a table (tools/dolby.py) into ordinary colors. The others have a usual picture underneath.
-enum DolbyColors {
-    static func small(profile: String?, matrix: String?, width: Int, height: Int) -> String? {
-        let table = Bundle.main.bundlePath + "/Tables/dolby.cube"
-        guard profile == "5", FileManager.default.fileExists(atPath: table) else {
-            return matrix == "dolbyvision" ? "format=dolbyvision=no:colormatrix=bt.2020-ncl" : nil
+/// The processor's side of mpv knows only how to unpack a picture, not what its light means. So films with a wide range (HDR10, HLG, Dolby Vision)
+/// pass through a table into the colors of an ordinary screen (tools/dolby.py, tools/hdr.py), and the phone gets a picture that needs no
+/// explanation. Profile 5 of Dolby Vision has colors of its own, and a table of its own; the others have a usual picture underneath.
+enum FilmColors {
+    /// nil: an ordinary film, nothing to do.
+    static func small(profile: String?, matrix: String?, light: String?, width: Int, height: Int) -> String? {
+        let own = profile == "5", dolby = matrix == "dolbyvision"
+        guard own || dolby || light == "pq" || light == "hlg" else { return nil }
+        let table = Bundle.main.bundlePath + "/Tables/" + (own ? "dolby" : light == "hlg" ? "hlg" : "pq") + ".cube"
+        guard FileManager.default.fileExists(atPath: table) else { return dolby ? "format=dolbyvision=no:colormatrix=bt.2020-ncl" : nil }
+        // First a plain label: FFmpeg refuses pictures marked with Dolby's own kinds of color, and then nothing is turned at all.
+        var label = "format=colormatrix=bt.2020-ncl"
+        if own || dolby { label += ":dolbyvision=no:enhancement-layer=no" }
+        if own { label += ":colorlevels=full" }
+        let through = ["format=gbrp16", "lut3d=file=\(table):interp=tetrahedral", "format=gbrp"]
+        var steps = ["scale=\(width):\(height):flags=bilinear:in_color_matrix=bt2020:out_range=pc"] + through
+        if own {
+            let same = "in_color_matrix=bt2020:in_range=pc:out_range=pc", squeeze = { (k: String) in "(val-32768)*\(k)+32768" }
+            steps = ["scale=\(width):\(height):flags=bilinear:out_color_matrix=bt2020:\(same)", "format=yuv444p16",
+                     "lutyuv=y=\(squeeze("0.6")):u=\(squeeze("0.2")):v=\(squeeze("0.2"))", "scale=\(same)"] + through
         }
-        let same = "in_color_matrix=bt2020:in_range=pc:out_range=pc", squeeze = { (k: String) in "(val-32768)*\(k)+32768" }
-        let steps = ["scale=\(width):\(height):flags=bilinear:out_color_matrix=bt2020:\(same)", "format=yuv444p16",
-                     "lutyuv=y=\(squeeze("0.6")):u=\(squeeze("0.2")):v=\(squeeze("0.2"))", "scale=\(same)", "format=gbrp16",
-                     "lut3d=file=\(table):interp=tetrahedral", "format=gbrp"]
-        return "lavfi=[\(steps.joined(separator: ","))],format=dolbyvision=no:gamma=bt.1886:primaries=bt.709"
+        return "\(label),lavfi=[\(steps.joined(separator: ","))],format=gamma=bt.1886:primaries=bt.709"
     }
 }

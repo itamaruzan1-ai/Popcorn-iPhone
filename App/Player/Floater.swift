@@ -311,14 +311,14 @@ final class FramePress: @unchecked Sendable {
     private func fresh(_ pool: CVPixelBufferPool) -> CVPixelBuffer? {
         var b: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b)
-        // Frames made by the processor keep the film's own scale of light; the phone is told which, and does the rest.
-        let name = shape.pq ? CGColorSpace.itur_2100_PQ : shape.hlg ? CGColorSpace.itur_2100_HLG : CGColorSpace.itur_709
-        if let b, let space = CGColorSpace(name: name) {
-            CVBufferSetAttachment(b, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
-            if shape.pq || shape.hlg {
-                CVBufferSetAttachment(b, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
-                CVBufferSetAttachment(b, kCVImageBufferTransferFunctionKey, shape.pq ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ : kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
-            }
+        // The frames are in ordinary colors, and say so in full: a label with a part missing is left to the phone's guess.
+        let name = shape.pq ? CGColorSpace.itur_2100_PQ : shape.hlg ? CGColorSpace.itur_2100_HLG : CGColorSpace.sRGB
+        if let b {
+            let wide = shape.pq || shape.hlg
+            if let space = CGColorSpace(name: name) { CVBufferSetAttachment(b, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate) }
+            CVBufferSetAttachment(b, kCVImageBufferColorPrimariesKey, wide ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(b, kCVImageBufferTransferFunctionKey, shape.pq ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+                                  : shape.hlg ? kCVImageBufferTransferFunction_ITU_R_2100_HLG : kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
         }
         return b
     }
