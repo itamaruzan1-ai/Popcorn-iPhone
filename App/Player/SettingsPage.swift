@@ -124,6 +124,7 @@ private struct SmartPage: View {
     @AppStorage("smartSources") private var smart = true
     @AppStorage("smartWait") private var wait = 8
     @AppStorage("preferImax") private var imax = true
+    @AppStorage("dubOverPicture") private var mix = true
     @AppStorage(Prefs.leadKey(israeli: true, tv: false)) private var israeliFilm = AddonKind.telegram.rawValue
     @AppStorage(Prefs.leadKey(israeli: true, tv: true)) private var israeliShow = AddonKind.telegram.rawValue
     @AppStorage(Prefs.leadKey(israeli: false, tv: false)) private var film = AddonKind.collector.rawValue
@@ -135,6 +136,11 @@ private struct SmartPage: View {
                 Toggle("תעדוף מקורות חכם", isOn: $smart)
             } footer: {
                 Text("קובע רק מה יתנגן לבד. ברשימת המקורות תמיד מופיע הכול. כשהוא כבוי, התוסף הראשון ברשימת התוספים קודם.")
+            }
+            Section {
+                Toggle("דיבוב על תמונה איכותית", isOn: $mix)
+            } footer: {
+                Text("כשסרט מדובב מתנגן, פופקורן משווה אותו לגרסה האיכותית. אם זו בדיוק אותה גרסה, התמונה מתחלפת והדיבוב נשאר. הבדיקה מורידה עד כ-300 מגה, ורק ב-Wi‑Fi.")
             }
             if smart {
                 Section("מי קודם") {

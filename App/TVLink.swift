@@ -382,7 +382,8 @@ final class TVLink: ObservableObject {
     private static func json(_ p: PlayerModel, whole: Bool) -> [String: Any]? {
         guard p.stage == .on else { return nil }
         var j: [String: Any] = ["t": json(p.match), "s": p.episode?.season ?? 0, "e": p.episode?.number ?? 0, "name": p.episode?.name ?? "", "at": p.clock.time, "l": p.length, "paused": p.paused]
-        if whole, let s = p.source { j["source"] = json(s) }
+        if let m = p.mix { j["at"] = p.clock.time + m.later }          // elsewhere the dubbed file itself plays
+        if whole, let s = p.mix?.voice ?? p.source { j["source"] = json(s) }
         return j
     }
 

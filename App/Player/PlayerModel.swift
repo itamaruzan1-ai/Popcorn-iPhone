@@ -279,6 +279,8 @@ final class PlayerModel: ObservableObject {
     func take(_ s: Source) {
         hand = (s.from, s.facts.dub)
         patience?.cancel()
+        mix = nil
+        if s.facts.dub { unmixed.insert(s.id) }         // this very file was asked for
         play(s, chosen: true)
     }
 
@@ -287,7 +289,12 @@ final class PlayerModel: ObservableObject {
     private var undubbed: Source?               // what played before the dub, to go back to
     /// What the owner asked for, said while it loads. It isn't "another try".
     @Published private(set) var way: String?
-    var isDubbed: Bool { source?.facts.dub == true }
+    var isDubbed: Bool { mixed || source?.facts.dub == true }
+    /// The picture of one file with the Hebrew of another.
+    @Published private(set) var mix: Mix?
+    var mixed: Bool { mix != nil && mix?.film == source }
+    private var mixing: Task<Void, Never>?
+    private var unmixed = Set<String>()         // dubbed files for which it was tried this time
     /// The best dubbed file of exactly this film or episode, by the same rules as the automatic choice. Only when its own name says so,
     /// and never for what was made in Hebrew.
     var dubbed: Source? {
@@ -299,16 +306,69 @@ final class PlayerModel: ObservableObject {
     func playDubbed() {
         guard !isDubbed, let s = dubbed else { return }
         undubbed = source
+        let there = source, at = clock.time
         take(s)
+        unmixed.remove(s.id)
         way = "עובר לדיבוב עברי…"
+        // It was already found where these two meet: the picture stays, and only the voices change.
+        if let there, Prefs.mix, case .fits(let later)? = Mix.known(there, s) { put(Mix(film: there, voice: s, later: later), at: at) }
     }
     func playUndubbed() {
         guard isDubbed else { return }
+        if mixed, let film = source {
+            mix = nil
+            take(film)
+            way = "חוזר לשמע המקורי…"
+            return
+        }
         let there = undubbed.flatMap { u in sources.first { $0.id == u.id && !failed.contains($0.id) } }
         let plan = Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: .auto, israeli: israeli, tv: isTV, hand: nil)
         guard let s = there ?? plan.lazy.compactMap({ self.pick($0, dubs: false) }).first else { return say("לא נמצא מקור עם השמע המקורי") }
         take(s)
         way = "חוזר לשמע המקורי…"
+    }
+
+    // MARK: the dub over a better picture
+
+    /// The dubbed file plays, and meanwhile it is laid over the best other file of the same film. When they are the very same cut, the picture of that one takes over.
+    private func seekPicture() {
+        guard Prefs.mix, mixing == nil, stage == .on, !paused, let d = source, d.facts.dub, !mixed, !unmixed.contains(d.id), length > 600, unanswered.isEmpty,
+              Date().timeIntervalSince(begun) > 8, clock.buffered - clock.time > 20, !NetState.shared.mobile, net == .fine, !floating else { return }
+        unmixed.insert(d.id)
+        let plan = Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: .auto, israeli: israeli, tv: isTV, hand: nil)
+        guard let f = plan.lazy.compactMap({ self.pick($0, dubs: false) }).first, !f.facts.dub, !f.facts.slow, f.verdict != .wrong, f.facts.lines > max(d.facts.lines, 720) || (f.facts.lines == 2160 && d.facts.lines < 2160),
+              Mix.headers(f, d) != nil else { return }
+        switch Mix.known(f, d) {
+        case .never?: return
+        case .fits(let later)?: return put(Mix(film: f, voice: d, later: later), at: clock.time - later)
+        case nil: break
+        }
+        // Up to some 300 MB go into it. A very heavy file is asked at fewer places.
+        let heavy = rate(f) ?? 0, points = heavy > 7_000_000 ? 4 : 5, long = heavy > 9_000_000 ? 9.0 : 12.0, all = length
+        mixing = Task {
+            var dead = false
+            let later = await Match.offset(film: { a, l in
+                let x = await Listener.hear(f, from: a, long: l)
+                if x.isEmpty { dead = true }
+                return x
+            }, dub: { a, l in
+                let x = await Listener.hear(d, from: a, long: l)
+                if x.isEmpty { dead = true }
+                return x
+            }, length: all, points: points, long: long)
+            mixing = nil
+            guard !Task.isCancelled else { return }
+            if later != nil || !dead { Mix.remember(f, d, later) }          // a file that didn't answer says nothing
+            guard let later, source == d, stage == .on, !floating, !closing else { return }
+            put(Mix(film: f, voice: d, later: later), at: clock.time - later)
+        }
+    }
+    private func put(_ m: Mix, at: Double) {
+        guard !failed.contains(m.film.id) else { return }
+        mix = m
+        hand = (m.voice.from, true)         // the next episodes go on in Hebrew
+        play(m.film, from: max(0, at), chosen: true)
+        way = m.film.facts.lines == 2160 ? "אותו דיבוב, עכשיו על תמונת 4K…" : "אותו דיבוב, על תמונה טובה יותר…"
     }
 
     func again() { open(choose: false) }
@@ -584,7 +644,7 @@ final class PlayerModel: ObservableObject {
         soundSet = false
         let at = from ?? (stage == .on || stage == .starting ? clock.time : Watched.shared.spot(match, episode))
         // Apple's window has no place for the add-ons' words. Where the film should go on in a window with them, mpv plays from the start.
-        let apple = s.isApple && !apart.contains(s.id) && !(Prefs.floats && !Prefs.language.isEmpty && s.url.pathExtension.lowercased() != "m3u8")
+        let apple = mix?.film != s && s.isApple && !apart.contains(s.id) && !(Prefs.floats && !Prefs.language.isEmpty && s.url.pathExtension.lowercased() != "m3u8")
         begunAt = at
         begun = Date()
         asked = false
@@ -613,7 +673,11 @@ final class PlayerModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         engine?.tell = { [weak self] e in self?.heard(e) }
         (engine as? MPVEngine)?.prefer(wanted(s) ? "he" : Prefs.original ? original : "")
-        engine?.load(s.url, headers: s.headers, at: at)
+        if mix?.film != s { mix = nil }
+        if let m = mix, let e = engine as? MPVEngine {
+            soundSet = true
+            e.load(s.url, headers: Mix.headers(m.film, m.voice) ?? s.headers, at: at, voice: (m.voice.url, m.later))
+        } else { engine?.load(s.url, headers: s.headers, at: at) }
         engine?.speed(rate)
         engine?.patient(net == .weak ? 25 : 4)
         engine?.fill(filled)
@@ -669,6 +733,12 @@ final class PlayerModel: ObservableObject {
     private func leave(_ s: Source, at: Double, saying: String) {
         guardian?.cancel()
         failed.insert(s.id)
+        // The better picture didn't come. The dubbed file itself played well before.
+        if let m = mix, m.film == s {
+            mix = nil
+            say("התמונה הטובה לא מגיעה, חוזר לדיבוב הרגיל")
+            return play(m.voice, from: at + m.later)
+        }
         if failed.count - notices < 6, notices < 12, let n = best() {
             say(saying)
             play(n, from: at)
@@ -799,6 +869,7 @@ final class PlayerModel: ObservableObject {
         let passed = Date().timeIntervalSince(last)
         guard passed >= 5 else { return }
         last = Date()
+        seekPicture()
         Watched.shared.put(match, episode, at: t, length: length, minutes: passed < 20 ? passed / 60 : 0)
         unsaved += passed
         if unsaved > 30 { unsaved = 0; Watched.shared.save() }
@@ -830,6 +901,9 @@ final class PlayerModel: ObservableObject {
         ownChoice = false
         length = 0
         clock.time = 0
+        mixing?.cancel()
+        mixing = nil
+        mix = nil
         open(choose: false)
     }
 
@@ -1189,6 +1263,7 @@ final class PlayerModel: ObservableObject {
         patience?.cancel()
         guardian?.cancel()
         doubting?.cancel()
+        mixing?.cancel()
         words?.cancel()
         fitter?.cancel()
         glimpse.close()

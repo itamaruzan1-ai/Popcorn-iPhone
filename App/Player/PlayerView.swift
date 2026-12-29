@@ -1145,11 +1145,11 @@ private struct DevicesMenu: View {
             if ok { gone() } else { trouble = "לא עבר לטלוויזיה. צריך שפופקורן יהיה פתוח בה, או את אפליקציית השלט באייפון." }
         }
         guard let d, d.kind != .tv else {
-            return Handoff.shared.toTV(model.match, episode: model.episode, at: model.clock.time, source: model.source, words: model.picked, delay: model.delay, done: done)
+            return Handoff.shared.toTV(model.match, episode: model.episode, at: model.clock.time + (model.mix?.later ?? 0), source: model.mix?.voice ?? model.source, words: model.picked, delay: model.delay, done: done)
         }
         Task {
             do {
-                try await TVLink.shared.play(model.match, episode: model.episode, at: model.clock.time, source: model.source, on: d)
+                try await TVLink.shared.play(model.match, episode: model.episode, at: model.clock.time + (model.mix?.later ?? 0), source: model.mix?.voice ?? model.source, on: d)
                 Haptics.strong()
                 done(true)
             } catch { busy = nil; trouble = error.localizedDescription }
@@ -1172,12 +1172,12 @@ private struct SoundMenu: View {
             let sounds = model.tracks.filter { $0.kind == .audio }
             if sounds.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
             // One track that doesn't say its language, in a dubbed file: the line below says it all.
-            let plain = model.isDubbed && sounds.count == 1 && unsaid(sounds[0])
+            let plain = model.mixed || model.isDubbed && sounds.count == 1 && unsaid(sounds[0])
             if !plain { ForEach(Array(sounds.enumerated()), id: \.element.id) { i, t in MenuRow(name: name(t, i, of: sounds.count), more: t.name, on: t.on) { model.pick(t) } } }
             // Only where there really is one.
             if model.isDubbed {
                 if !plain { MenuLine() }
-                MenuRow(name: "דיבוב לעברית", more: said(model.source), on: true) {}
+                MenuRow(name: "דיבוב לעברית", more: model.mixed ? "על התמונה של " + said(model.source) : said(model.source), on: true) {}
                 MenuRow(name: "חזרה לשמע המקורי") { model.playUndubbed() }
             } else if let d = model.dubbed {
                 MenuLine()

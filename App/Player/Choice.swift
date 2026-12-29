@@ -73,6 +73,7 @@ enum Door {
 }
 
 extension Prefs {
+    static var mix: Bool { UserDefaults.standard.object(forKey: "dubOverPicture") as? Bool ?? true }
     static var smart: Bool { UserDefaults.standard.object(forKey: "smartSources") as? Bool ?? true }
     static var patience: Double { Double(UserDefaults.standard.object(forKey: "smartWait") as? Int ?? 8) }
     static var imax: Bool { UserDefaults.standard.object(forKey: "preferImax") as? Bool ?? true }

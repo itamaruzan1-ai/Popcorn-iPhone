@@ -696,7 +696,16 @@ final class MPVEngine: PlayerEngine {
     /// mpv reads and shows this file by itself.
     func add(_ subtitle: URL) { core?.command(["sub-add", subtitle.absoluteString, "select"], later: true) }
 
-    func load(_ url: URL, headers: [String: String], at: Double) { primed = .distantPast; floater.press.forget(); core?.load(url.absoluteString, headers: headers, at: at) }
+    func load(_ url: URL, headers: [String: String], at: Double) { load(url, headers: headers, at: at, voice: nil) }
+    /// `voice`: the sound of another file, and how much later than here it says everything.
+    func load(_ url: URL, headers: [String: String], at: Double, voice: (url: URL, later: Double)?) {
+        primed = .distantPast
+        floater.press.forget()
+        core?.command(["change-list", "audio-files", "clr", ""])
+        if let voice { core?.command(["change-list", "audio-files", "append", voice.url.absoluteString]) }
+        core?.set("audio-delay", String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), -(voice?.later ?? 0)))
+        core?.load(url.absoluteString, headers: headers, at: at)
+    }
     func play() { core?.set("pause", "no") }
     func pause() { core?.set("pause", "yes") }
     func seek(_ t: Double) { now.time = t; floater.refresh(); core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }
