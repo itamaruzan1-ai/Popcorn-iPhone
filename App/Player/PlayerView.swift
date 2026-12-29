@@ -115,10 +115,10 @@ struct PlayerPage: View {
     @State private var beside = false           // there is room for a panel next to the picture
     /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
     private var card: Panel? { beside && sheet == .sources ? sheet : nil }
-    private var menu: Panel? { sheet == .words || sheet == .sound || sheet == .devices ? sheet : nil }
+    private var menu: Panel? { sheet == .words || sheet == .sound || sheet == .devices || sheet == .more ? sheet : nil }
     private var keysOn: Bool { shown && !locked && !curtain && card == nil && sheet != .episodes }
 
-    enum Panel: String, Identifiable { case sources, words, sound, episodes, devices; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case sources, words, sound, episodes, devices, more; var id: String { rawValue } }
     private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
 
     init(request: PlayRequest) { _model = StateObject(wrappedValue: PlayerModel(request)) }
@@ -188,7 +188,7 @@ struct PlayerPage: View {
     private func smallMenu(_ p: Panel, _ size: CGSize) -> some View {
         let wide = size.width > size.height, side = max(20, max(Self.edges.left, Self.edges.right) + (wide ? 12 : 0)), foot = wide ? 78 : Self.edges.bottom + 64
         let top = wide ? 74 : Self.edges.top + 58
-        return ZStack(alignment: p == .devices ? .topTrailing : .bottomTrailing) {
+        return ZStack(alignment: p == .devices ? .topTrailing : p == .more ? .bottomLeading : .bottomTrailing) {
             outside
             if p == .devices {
                 DevicesMenu(model: model, gone: leave)
@@ -198,17 +198,17 @@ struct PlayerPage: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.trailing, side)
                     .padding(.top, top)
-            } else { Group { if p == .words { WordsMenu(model: model) } else { SoundMenu(model: model) } }
+            } else { Group { if p == .words { WordsMenu(model: model) } else if p == .more { MoreMenu(model: model) } else { SoundMenu(model: model) } }
                 .environment(\.layoutDirection, .rightToLeft)
                 .frame(width: 290)
                 .frame(maxHeight: min(460, size.height - foot - 18), alignment: .bottom)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.trailing, side)
+                .padding(p == .more ? .leading : .trailing, side)
                 .padding(.bottom, foot)
             }
         }
         .frame(width: size.width, height: size.height)
-        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
+        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : p == .more ? 0.08 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
     }
 
     private func episodes(_ size: CGSize) -> some View {
@@ -323,7 +323,7 @@ struct PlayerPage: View {
             if x < 0.35 { hop(-1) } else if x > 0.65 { hop(1) } else { Haptics.click(); model.toggle() }
         case .hold:
             guard !model.paused, hand == nil, !fastLocked else { return }
-            before = 1
+            before = model.rate
             fast = true
             model.rate = 2
             Haptics.strong()
@@ -473,22 +473,24 @@ struct PlayerPage: View {
     private func keys(_ size: CGSize, _ edges: UIEdgeInsets) -> some View {
         let wide = size.width > size.height, side = max(20, max(edges.left, edges.right) + (wide ? 12 : 0))
         return ZStack {
-            LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .clear, location: 0.3), .init(color: .clear, location: 0.6),
-                                   .init(color: .black.opacity(0.75), location: 1)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .black.opacity(0.22), location: 0.17), .init(color: .clear, location: 0.36), .init(color: .clear, location: 0.58),
+                                   .init(color: .black.opacity(0.3), location: 0.78), .init(color: .black.opacity(0.72), location: 1)], startPoint: .top, endPoint: .bottom)
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     key("xmark", "סגירה") { leave() }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.title).font(.headline).lineLimit(1)
-                        if let s = model.subtitle { Text(s).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
+                    // Two lines here, and two on the other side: the film, and what it is made of.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(model.title).font(.system(size: 19, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
+                        HStack(spacing: 8) {
+                            if let s = model.subtitle { Text(s).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75)).lineLimit(1).layoutPriority(-1) }
+                            if model.stage == .on, let f = model.source?.facts { Badges(facts: f) }
+                        }
                     }
                     .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 4)
                     Spacer(minLength: 8)
-                    if wide {
-                        TimelineView(.everyMinute) { c in Text(c.date, format: .dateTime.hour().minute()).font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.75)) }
-                            .padding(.trailing, 6)
-                    }
+                    if wide { Ending(clock: model.clock, length: model.stage == .on ? model.length : 0, rate: model.rate).padding(.trailing, 6) }
                     if model.stage == .on {
                         HStack(spacing: 0) {
                             bare("airplayvideo", "העברה למכשיר אחר") { sheet = .devices }
@@ -520,13 +522,13 @@ struct PlayerPage: View {
             // Out of the way of the picture, each under a thumb.
             if model.stage == .on {
                 HStack {
-                    key("lock", "נעילת המסך") {
+                    faint("lock", "נעילת המסך") {
                         locked = true
                         model.say("המסך נעול")
                         rest()
                     }
                     Spacer()
-                    if !Pad.on { key("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) } }
+                    if !Pad.on { faint("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) } }
                 }
                 .padding(.horizontal, side)
             }
@@ -545,7 +547,12 @@ struct PlayerPage: View {
         }
     }
     @ViewBuilder private var lists: some View {
-        key("list.bullet.rectangle", "מקורות") { sheet = .sources }
+        // As large as the pair on the other side.
+        HStack(spacing: 0) {
+            bare("list.bullet.rectangle", "מקורות") { sheet = .sources }
+            bare("gearshape", "הגדרות הניגון") { sheet = .more }
+        }
+        .padding(.horizontal, 5).plateKey(Capsule())
         if model.isTV {
             Text("פרקים").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 44).plateKey(Capsule())
                 .press("כל הפרקים") { hiding?.cancel(); sheet = .episodes }
@@ -566,6 +573,14 @@ struct PlayerPage: View {
 
     private func key(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
         Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 44, height: 44).plateKey(Circle())
+            .press(name) { rest(); action() }
+    }
+
+    /// Beside the picture and not under it: smaller and clearer than the rest, but as easy to hit.
+    private func faint(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white.opacity(0.8)).frame(width: 36, height: 36)
+            .background(Circle().fill(Color(white: 0.1).opacity(0.36))).overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.7).allowsHitTesting(false))
+            .frame(width: 48, height: 48).contentShape(Rectangle())
             .press(name) { rest(); action() }
     }
 
@@ -685,10 +700,11 @@ private struct SeekBar: View {
                         .animation(.easeInOut(duration: 1.2), value: ready)
                         .animation(.easeInOut(duration: 0.8), value: short)
                     Capsule().fill(.white).frame(width: w * part)
-                    Capsule().fill(.white).frame(width: 4, height: held == nil ? 18 : 26).shadow(color: .black.opacity(0.5), radius: 3)
-                        .frame(height: 0).offset(x: min(w - 4, max(0, w * part - 2)))
+                    let dot: CGFloat = held == nil ? 13 : 20
+                    Circle().fill(.white).frame(width: dot, height: dot).shadow(color: .black.opacity(0.45), radius: 3)
+                        .frame(height: 0).offset(x: min(w - dot, max(0, w * part - dot / 2)))
                 }
-                .frame(height: held == nil ? 6 : 12)
+                .frame(height: held == nil ? 4 : 10)
                 .frame(maxHeight: .infinity)
                 .animation(.spring(response: 0.3, dampingFraction: 0.75), value: held == nil)
                 .allowsHitTesting(false)
@@ -780,7 +796,7 @@ private struct SeekBar: View {
 /// Dark plates for the keys of the player. Glass doesn't fade with the page, it vanishes.
 private extension View {
     func plateKey<S: InsettableShape>(_ shape: S) -> some View {
-        background(shape.fill(Color(white: 0.1).opacity(0.66))).overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.7).allowsHitTesting(false))
+        background(shape.fill(Color(white: 0.1).opacity(0.66))).overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.7).allowsHitTesting(false))
     }
     /// Liquid Glass, a little dark so that white words are read over a bright scene.
     @ViewBuilder func glassCard(_ corner: CGFloat) -> some View {
@@ -1041,6 +1057,87 @@ private struct SoundMenu: View {
                 MenuRow(name: "דיבוב לעברית", more: said(d)) { model.playDubbed() }
             }
         }
+    }
+}
+
+/// How it plays: the speed, the size, and what holds for this title.
+private struct MoreMenu: View {
+    enum Page { case main, speed, rule }
+    @ObservedObject var model: PlayerModel
+    @ObservedObject private var rules = RuleBook.shared
+    @AppStorage("autoNext") private var next = true
+    @State private var page = Page.main
+    private static let speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+    private func name(_ v: Double) -> String { v == 1 ? "רגילה" : "×\(v.formatted())" }
+
+    var body: some View {
+        MenuBox {
+            switch page {
+            case .main:
+                MenuTitle(text: "הגדרות הניגון")
+                MenuRow(name: "מהירות", more: name(model.rate), opens: true) { page = .speed }
+                MenuRow(name: "מילוי המסך", on: model.filled) { model.filled.toggle() }
+                if model.isTV { MenuRow(name: "לעבור לבד לפרק הבא", on: next) { next.toggle() } }
+                MenuLine()
+                MenuRow(name: "מקור מועדף", more: rules[model.match].name, opens: true) { page = .rule }
+            case .speed:
+                MenuTitle(text: "מהירות") { page = .main }
+                ForEach(Self.speeds, id: \.self) { v in MenuRow(name: name(v), on: model.rate == v) { model.rate = v } }
+            case .rule:
+                MenuTitle(text: "מקור מועדף, מהפעם הבאה") { page = .main }
+                ForEach(SourceRule.allCases, id: \.self) { r in MenuRow(name: r.name, on: rules[model.match] == r) { rules[model.match] = r } }
+            }
+        }
+    }
+}
+
+/// What the picture and the sound are, in small white frames. As many as there is room for, the most important first.
+private struct Badges: View {
+    let facts: Source.Facts
+    private var all: [String] {
+        [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.imax ? "IMAX" : nil, facts.hdr?.uppercased(), facts.sound?.uppercased(), facts.codec].compactMap { $0 }
+    }
+    var body: some View {
+        let l = all
+        if !l.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                row(l)
+                if l.count > 3 { row(Array(l.prefix(3))) }
+                if l.count > 2 { row(Array(l.prefix(2))) }
+                row(Array(l.prefix(1)))
+            }
+        }
+    }
+    private func row(_ l: [String]) -> some View {
+        HStack(spacing: 5) {
+            ForEach(l, id: \.self) { s in
+                Text(s).font(.system(size: 9.5, weight: .bold)).kerning(0.3).foregroundStyle(.white.opacity(0.9)).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 5).frame(height: 16)
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 0.7))
+            }
+        }
+    }
+}
+
+/// The time now, and when the film will be over: it moves with every jump and with the speed.
+private struct Ending: View {
+    @ObservedObject var clock: PlayerClock
+    let length: Double, rate: Double
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { c in
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(c.date, format: .dateTime.hour().minute()).font(.system(size: 16, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                if length > 0 {
+                    HStack(spacing: 4) {
+                        Text(Date().addingTimeInterval(max(0, length - clock.time) / max(0.25, rate)), format: .dateTime.hour().minute())
+                        Text("סיום ב־")
+                    }
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            .monospacedDigit().lineLimit(1).fixedSize()
+        }
+        .shadow(color: .black.opacity(0.5), radius: 4)
     }
 }
 

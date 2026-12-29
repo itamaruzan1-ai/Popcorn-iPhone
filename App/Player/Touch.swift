@@ -24,7 +24,7 @@ private struct Press: UIViewRepresentable {
 
     func updateUIView(_ c: Control, context: Context) {
         c.action = action
-        c.changed = { on in withAnimation(.easeOut(duration: 0.12)) { down = on } }
+        c.changed = { on in withAnimation(on ? .easeOut(duration: 0.1) : .spring(response: 0.34, dampingFraction: 0.5)) { down = on } }
     }
 }
 
