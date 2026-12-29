@@ -2,6 +2,7 @@ import AVFoundation
 import AVKit
 import CoreText
 import UIKit
+import VideoToolbox
 import Libmpv
 
 /// The phone asks on the main thread, as far as is known; if it ever doesn't, it waits a moment instead of breaking.
@@ -19,6 +20,7 @@ final class Floater: NSObject {
     private(set) var ready = false              // the frames are here; the phone opens the window when the app is left
     var open: Bool { controller?.isPictureInPictureActive == true }
     var started: () -> Void = {}
+    var closing: () -> Void = {}
     var ended: () -> Void = {}
     var failed: () -> Void = {}
     var play: (Bool) -> Void = { _ in }
@@ -86,6 +88,27 @@ final class Floater: NSObject {
         controller?.invalidatePlaybackState()
     }
     private var shape: (Int, Int)?
+
+    /// The scene of this very moment takes the place of the black, so that the window opens with the film in it and not empty.
+    func still(_ page: UIView, filled: Bool) {
+        guard !on, let s = shape, page.bounds.width > 1 else { return }
+        let all = CGSize(width: s.0, height: s.1), room = page.bounds
+        var r = AVMakeRect(aspectRatio: all, insideRect: room)
+        if filled {
+            let k = max(room.width / r.width, room.height / r.height)
+            r = CGRect(x: room.midX - r.width * k / 2, y: room.midY - r.height * k / 2, width: r.width * k, height: r.height * k)
+        }
+        let cut = press.rim(s.0, s.1), k = all.width / r.width
+        let size = CGSize(width: max(2, s.0 - cut.left - cut.right), height: max(2, s.1 - cut.top - cut.bottom))
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        f.opaque = true
+        f.preferredRange = .standard
+        let i = UIGraphicsImageRenderer(size: size, format: f).image { _ in
+            page.drawHierarchy(in: CGRect(x: -r.minX * k - CGFloat(cut.left), y: -r.minY * k - CGFloat(cut.top), width: room.width * k, height: room.height * k), afterScreenUpdates: false)
+        }
+        if let c = i.cgImage { press.show(c) }
+    }
 
     /// Over the picture of the page, which stands still from now on. Its own black hides the last scene.
     private func above() { place(1) }
@@ -169,6 +192,7 @@ extension Floater: AVPictureInPictureControllerDelegate, AVPictureInPictureSampl
     nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         onMain { if !ready { giveUp() } }
     }
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) { onMain { closing() } }
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
         onMain {
             on = false
@@ -209,7 +233,7 @@ final class FramePress: @unchecked Sendable {
 
     /// Many films are stored with black above and below. In the small window there is no room to waste, so it is cut away: only what was
     /// black in many bright pictures. When a taller scene comes (IMAX in the middle of a film) the window grows back at once.
-    private struct Rim: Equatable { var top = 0, bottom = 0, left = 0, right = 0 }
+    struct Rim: Equatable { var top = 0, bottom = 0, left = 0, right = 0 }
     private var cut = Rim(), least: Rim?, looks = 0, count = 0, cutPool: (size: (Int, Int), pool: CVPixelBufferPool)?
     func forget() { queue.async { self.cut = Rim(); self.least = nil; self.looks = 0 } }
 
@@ -294,6 +318,52 @@ final class FramePress: @unchecked Sendable {
         }
     }
 
+    /// What is cut away of a picture of this size. Asked only while no frames come.
+    func rim(_ width: Int, _ height: Int) -> Rim { queue.sync { width == shape.width && height == shape.height ? cut : Rim() } }
+
+    /// One picture that is ready, with the words of this moment.
+    func show(_ i: CGImage) {
+        queue.async {
+            let mine = self.shape, had = self.pool, words = self.drawn
+            self.shape = Shape(width: i.width, height: i.height)
+            self.pool = nil
+            self.drawn = nil
+            defer { self.shape = mine; self.pool = had; self.drawn = words }
+            guard let b = self.buffer() else { return }
+            CVPixelBufferLockBaseAddress(b, [])
+            if let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: i.width, height: i.height, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(b),
+                                 space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+                c.draw(i, in: CGRect(x: 0, y: 0, width: i.width, height: i.height))
+            }
+            self.write(b)
+            CVPixelBufferUnlockBaseAddress(b, [])
+            if let s = self.sample(b) { self.output(s) }
+        }
+    }
+
+    /// The last scene the window showed, without the words: the page writes its own.
+    private var last: CVPixelBuffer?
+    func latest() -> CGImage? {
+        guard let b = queue.sync(execute: { last }) else { return nil }
+        var i: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(b, options: nil, imageOut: &i)
+        return i
+    }
+    private func remember(_ b: CVPixelBuffer) {
+        guard !words.isEmpty else { last = b; return }
+        let w = CVPixelBufferGetWidth(b), h = CVPixelBufferGetHeight(b)
+        if copies == nil || copies!.size != (w, h) { copies = made(w, h).map { ((w, h), $0) } }
+        guard let p = copies?.pool, let n = fresh(p), let from = CVPixelBufferGetBaseAddress(b) else { return }
+        CVPixelBufferLockBaseAddress(n, [])
+        if let to = CVPixelBufferGetBaseAddress(n) {
+            let a = CVPixelBufferGetBytesPerRow(b), z = CVPixelBufferGetBytesPerRow(n)
+            for y in 0..<h { memcpy(to + y * z, from + y * a, w * 4) }
+        }
+        CVPixelBufferUnlockBaseAddress(n, [])
+        last = n
+    }
+    private var copies: (size: (Int, Int), pool: CVPixelBufferPool)?
+
     func waitForFirst() { queue.async { self.waiting = true } }
     func say(_ text: String, size: Double) { queue.async { self.words = text; self.size = size } }
     private func wake() { queue.async { self.next() } }
@@ -317,6 +387,7 @@ final class FramePress: @unchecked Sendable {
             look(b)
             out = trimmed(b)
             if out !== b { CVPixelBufferLockBaseAddress(out, []) }
+            remember(out)
             write(out)
             if out !== b { CVPixelBufferUnlockBaseAddress(out, []) }
         }

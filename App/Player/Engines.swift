@@ -174,6 +174,14 @@ final class AppleEngine: NSObject, PlayerEngine {
 
 /// MoltenVK sometimes asks for a drawable of 1×1, which would stay so; and the extended range may only be switched on the main thread.
 private final class VideoLayer: CAMetalLayer {
+    /// How many pictures were drawn on the page. Asked from the main thread, counted by whoever draws.
+    private let lock = NSLock()
+    private var count = 0
+    var drawn: Int { lock.withLock { count } }
+    override func nextDrawable() -> CAMetalDrawable? {
+        lock.withLock { count += 1 }
+        return super.nextDrawable()
+    }
     override var drawableSize: CGSize {
         get { super.drawableSize }
         set { if newValue.width > 1 && newValue.height > 1 { super.drawableSize = newValue } }
@@ -461,6 +469,8 @@ final class MPVEngine: PlayerEngine {
         let video = VideoLayer()
         var over: CALayer?
         var resized: (CGSize) -> Void = { _ in }
+        /// The last scene of the window, over everything, while the page gets its own picture back.
+        let curtain = UIImageView()
         private var told = CGSize.zero
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -469,6 +479,11 @@ final class MPVEngine: PlayerEngine {
             video.framebufferOnly = true
             video.backgroundColor = UIColor.black.cgColor
             layer.addSublayer(video)
+            curtain.backgroundColor = .black
+            curtain.contentMode = .scaleAspectFit
+            curtain.layer.zPosition = 2
+            curtain.isHidden = true
+            addSubview(curtain)
         }
         required init?(coder: NSCoder) { nil }
         override func layoutSubviews() {
@@ -477,6 +492,7 @@ final class MPVEngine: PlayerEngine {
             CATransaction.setDisableActions(true)
             video.frame = bounds
             over?.frame = bounds
+            curtain.frame = bounds
             CATransaction.commit()
             let k = video.contentsScale, size = CGSize(width: (bounds.width * k).rounded(), height: (bounds.height * k).rounded())
             guard size.width > 1, size.height > 1, size != told else { return }
@@ -505,6 +521,7 @@ final class MPVEngine: PlayerEngine {
         floater.play = { [weak self] on in if on { self?.play() } else { self?.pause() } }
         floater.jump = { [weak self] s in if let self { seek(max(0, now.time + s)) } }
         floater.started = { [weak self] in self?.tell?(.floating(true)) }
+        floater.closing = { [weak self] in self?.closing() }
         floater.ended = { [weak self] in self?.landed() }
         floater.failed = { [weak self] in
             self?.landed()
@@ -534,6 +551,10 @@ final class MPVEngine: PlayerEngine {
             }
         case .ready(let l): now.length = l; floater.prepare(); floater.refresh()
         case .paused(let p): now.paused = p; floater.refresh()
+        case .waiting(let on):
+            // The change of the picture itself is no waiting for the network.
+            held = on && covered
+            if held { return }
         default: break
         }
         tell?(e)
@@ -541,6 +562,7 @@ final class MPVEngine: PlayerEngine {
 
     func float() {
         if floater.on { return floater.stop() }
+        floater.still(surface, filled: filled)
         floater.begin()
         small()
     }
@@ -550,6 +572,7 @@ final class MPVEngine: PlayerEngine {
         if on {
             if floater.wake() { tell?(.floating(false)) }
             guard !floater.on, !floater.ready, !now.paused, now.length > 0, floats else { return }
+            floater.still(surface, filled: filled)
             floater.standBy()
             small()
         } else if floater.ready {
@@ -573,23 +596,70 @@ final class MPVEngine: PlayerEngine {
     /// The window closed. The graphics chip may be used again only when the app is in front.
     private func landed() {
         tell?(.floating(false))
+        if returning {
+            returning = false
+            fill(filled)
+            return look()
+        }
         guard UIApplication.shared.applicationState != .background else {
             away = true
             pause()
+            uncover()
             return
         }
         back()
     }
+
+    private var returning = false, covered = false, held = false, cover = 0
+    /// The window is about to close. While it flies back the page already gets its picture, so that nothing is missing when it lands.
+    private func closing() {
+        guard !covered, let i = floater.press.latest() else { return }
+        covered = true
+        cover += 1
+        surface.curtain.contentMode = filled ? .scaleAspectFill : .scaleAspectFit
+        surface.curtain.image = UIImage(cgImage: i)
+        surface.curtain.alpha = 1
+        surface.curtain.isHidden = false
+        Task {
+            // The graphics chip may be used only when the app isn't behind any more.
+            for _ in 0..<30 {
+                if UIApplication.shared.applicationState != .background {
+                    if floater.on, !returning { returning = true; back() }
+                    return
+                }
+                guard floater.on else { return }
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+        }
+    }
+    private func uncover() {
+        guard covered else { return }
+        covered = false
+        let mine = cover
+        if held { held = false; tell?(.waiting(true)) }
+        UIView.animate(withDuration: 0.12) { self.surface.curtain.alpha = 0 } completion: { _ in
+            guard mine == self.cover else { return }
+            self.surface.curtain.isHidden = true
+            self.surface.curtain.image = nil
+        }
+    }
+
     private func back() {
         away = false
+        let before = surface.video.drawn
         bright = false
         core?.frames(false) { _ in }
         look()
         fill(filled)
         core?.comeBack(Int(surface.video.drawableSize.width))
         Task {
-            try? await Task.sleep(nanoseconds: 700_000_000)     // until the page has its picture again
+            // Until the page really has its picture again, and the window has landed.
+            for n in 0..<75 {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                if !floater.on, n > (covered ? 8 : 17), surface.video.drawn - before >= (now.paused ? 2 : 4) { break }
+            }
             if !floater.on && !floater.ready { floater.hide() }
+            uncover()
         }
     }
 
