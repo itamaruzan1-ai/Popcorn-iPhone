@@ -114,7 +114,7 @@ struct FingerPad: UIViewRepresentable {
         case twice(CGFloat)                 // where, 0 to 1 across
         case drag(from: CGPoint, by: CGPoint, first: Bool)
         case dropped
-        case hold(Bool)
+        case hold(CGPoint?)                 // where; nil when the finger is lifted
         case slide(CGPoint)                 // while it is held: how far it went
         case pinch(Bool)                    // apart or together
     }
@@ -155,9 +155,9 @@ struct FingerPad: UIViewRepresentable {
             switch g.state {
             case .began:
                 heldAt = g.location(in: self)
-                tell(.hold(true), bounds.size)
+                tell(.hold(heldAt), bounds.size)
             case .changed: tell(.slide(CGPoint(x: g.location(in: self).x - heldAt.x, y: g.location(in: self).y - heldAt.y)), bounds.size)
-            case .ended, .cancelled, .failed: tell(.hold(false), bounds.size)
+            case .ended, .cancelled, .failed: tell(.hold(nil), bounds.size)
             default: break
             }
         }

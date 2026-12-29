@@ -116,13 +116,15 @@ struct PlayerPage: View {
     @State private var before = 1.0             // the speed before a long press
 
     @State private var fastLocked = false
+    @State private var press: LongPress?        // the way down to the lock
+    struct LongPress { let at: CGPoint; var pull: CGFloat = 0; var shut = false }
     @State private var beside = false           // there is room for a panel next to the picture
     /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
     private var card: Panel? { beside && sheet == .sources ? sheet : nil }
-    private var menu: Panel? { sheet == .words || sheet == .sound || sheet == .devices || sheet == .more ? sheet : nil }
+    private var menu: Panel? { sheet == .words || sheet == .sound || sheet == .devices ? sheet : nil }
     private var keysOn: Bool { shown && !locked && !curtain && card == nil && sheet != .episodes }
 
-    enum Panel: String, Identifiable { case sources, words, sound, episodes, devices, more; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case sources, words, sound, episodes, devices; var id: String { rawValue } }
     private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
 
     init(request: PlayRequest) { _model = StateObject(wrappedValue: PlayerModel(request)) }
@@ -134,8 +136,7 @@ struct PlayerPage: View {
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
                 if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes, tight: menu != nil, over: menu != nil && !beside)
-                        .padding(.leading, menu == .more && beside ? menuRoom(306) : 0)
-                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && menu != .more && beside ? menuRoom(290) : 0)
+                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? menuRoom(290) : 0)
                         .animation(.easeInOut(duration: 0.32), value: menu) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.waiting && model.stage == .on { Filling(clock: model.clock, net: model.net) }
@@ -146,7 +147,8 @@ struct PlayerPage: View {
                     .animation(.easeInOut(duration: 0.38), value: keysOn)
                     .allowsHitTesting(keysOn)
                     .accessibilityHidden(!keysOn)
-                if fastLocked { lockedSpeed.transition(.opacity) }
+                if let p = press { FastTrack(press: p, rate: model.rate, need: Self.way(p.at, g.size)).transition(.opacity) }
+                if fastLocked && press == nil { lockedSpeed.transition(.scale(scale: 0.6).combined(with: .opacity)) }
                 if locked && shown { unlock.transition(.opacity) }
                 if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
@@ -199,7 +201,7 @@ struct PlayerPage: View {
     private func smallMenu(_ p: Panel, _ size: CGSize) -> some View {
         let wide = size.width > size.height, side = max(20, max(Self.edges.left, Self.edges.right) + (wide ? 12 : 0)), foot = wide ? 78 : Self.edges.bottom + 64
         let top = wide ? 74 : Self.edges.top + 58
-        return ZStack(alignment: p == .devices ? .topTrailing : p == .more ? .bottomLeading : .bottomTrailing) {
+        return ZStack(alignment: p == .devices ? .topTrailing : .bottomTrailing) {
             outside
             if p == .devices {
                 DevicesMenu(model: model, gone: leave)
@@ -209,18 +211,17 @@ struct PlayerPage: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(.trailing, side)
                     .padding(.top, top)
-            } else { Group { if p == .words { WordsMenu(model: model) } else if p == .more { MoreMenu(model: model) } else { SoundMenu(model: model) } }
+            } else { Group { if p == .words { WordsMenu(model: model) } else { SoundMenu(model: model) } }
                 .environment(\.layoutDirection, .rightToLeft)
-                .frame(width: p == .more ? 306 : 290)
-                .frame(maxHeight: min(460, size.height - foot - (p == .more && wide ? 76 : 18)), alignment: .bottom)       // below the name of the film
+                .frame(width: 290)
+                .frame(maxHeight: min(460, size.height - foot - 18), alignment: .bottom)       // below the name of the film
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(p == .more ? .leading : .trailing, side)
+                .padding(.trailing, side)
                 .padding(.bottom, foot)
             }
         }
         .frame(width: size.width, height: size.height)
-        .transition(p == .more ? .scale(scale: 0.12, anchor: UnitPoint(x: (side + 74) / max(1, size.width), y: 1 - (foot - (wide ? 34 : 42)) / max(1, size.height))).combined(with: .opacity)
-                    : .scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
+        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
     }
 
     private func episodes(_ size: CGSize) -> some View {
@@ -356,8 +357,13 @@ struct PlayerPage: View {
             if shown { rest() }
             return
         }
-        if case .hold(false) = m {
-            if fast { fast = false; if !fastLocked { model.rate = before } }
+        if case .hold(nil) = m {
+            guard fast else { return }
+            fast = false
+            if !fastLocked {
+                model.rate = before
+                withAnimation(.easeOut(duration: 0.22)) { press = nil }
+            }
             return
         }
         if case .dropped = m {
@@ -370,22 +376,31 @@ struct PlayerPage: View {
         switch m {
         case .twice(let x):
             if x < 0.35 { hop(-1) } else if x > 0.65 { hop(1) } else { Haptics.click(); model.toggle() }
-        case .hold:
+        case .hold(let at?):
             guard !model.paused, hand == nil, !fastLocked else { return }
             before = model.rate
             fast = true
             model.rate = 2
             Haptics.strong()
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { press = LongPress(at: at) }
         case .slide(let by):
             // Held and pulled down: it stays at double speed also without the finger. To the side: slower or faster.
             guard fast, !fastLocked else { return }
-            if by.y > 70, by.y > abs(by.x) {
+            let pull = min(1, max(0, by.y / (press.map { Self.way($0.at, size) } ?? 120)))
+            withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.85)) { press?.pull = pull }
+            if pull >= 1 {
                 model.rate = 2
+                fastLocked = true
                 Haptics.strong()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { fastLocked = true }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.5)) { press?.shut = true }
+                // One sees it close, and then only the small sign is left.
+                Task {
+                    try? await Task.sleep(nanoseconds: 420_000_000)
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { press = nil }
+                }
                 return
             }
-            guard abs(by.x) > abs(by.y) else { return }
+            guard pull < 0.3, abs(by.x) > 40 else { return }
             let v = min(4, max(0.5, 2 + (by.x / 45).rounded() * 0.25))
             if v != model.rate { Haptics.tick(); model.rate = v }
         case .pinch(let on):
@@ -394,6 +409,9 @@ struct PlayerPage: View {
         default: break
         }
     }
+
+    /// How far down the lock is. Near the bottom of the screen the way is shorter, so a finger always gets there.
+    private static func way(_ at: CGPoint, _ size: CGSize) -> CGFloat { min(size.height > size.width ? 190 : 150, max(44, size.height - at.y - 34)) }
 
     private func hop(_ sign: Double) {
         Haptics.click()
@@ -468,14 +486,6 @@ struct PlayerPage: View {
                     if !f.forward { Spacer() }
                 }
                 .transition(.opacity)
-            }
-            if fast {
-                VStack {
-                    Label("×\(model.rate.formatted())", systemImage: "forward.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 16).frame(height: 36).plateKey(Capsule())
-                    Spacer()
-                }
-                .padding(.top, 24)
             }
         }
         .allowsHitTesting(false)
@@ -603,11 +613,13 @@ struct PlayerPage: View {
     }
     @ViewBuilder private var lists: some View {
         // As large as the pair on the other side.
-        HStack(spacing: 0) {
-            bare("list.bullet.rectangle", "מקורות") { sheet = .sources }
-            bare("gearshape", "הגדרות הניגון") { sheet = .more }.rotationEffect(.degrees(sheet == .more ? 60 : 0))
+        HStack(spacing: 7) {
+            Image(systemName: "list.bullet.rectangle").font(.system(size: 16, weight: .semibold))
+            Text("מקורות").font(.system(size: 14, weight: .semibold)).lineLimit(1).fixedSize()
         }
-        .padding(.horizontal, 5).plateKey(Capsule())
+        .environment(\.layoutDirection, .rightToLeft)
+        .foregroundStyle(.white).frame(width: 102, height: 44).plateKey(Capsule())
+        .press("מקורות") { hiding?.cancel(); sheet = .sources }
         if model.isTV {
             Text("פרקים").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 16).frame(height: 44).plateKey(Capsule())
                 .press("כל הפרקים") { hiding?.cancel(); sheet = .episodes }
@@ -644,23 +656,23 @@ struct PlayerPage: View {
             .press(name) { rest(); action() }
     }
 
-    /// Double speed that stays without a finger. A tap gives the usual one back.
+    /// Double speed that stays without a finger. A tap gives back the one from before.
     private var lockedSpeed: some View {
         VStack {
-            HStack(spacing: 8) {
-                Image(systemName: "forward.fill")
-                Text("×2 נעול")
-                Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 6) {
+                Text("×2").font(.system(size: 15, weight: .bold, design: .rounded))
+                Image(systemName: "lock.fill").font(.system(size: 11, weight: .bold))
             }
-            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-            .padding(.horizontal, 16).frame(height: 38).plateKey(Capsule())
-            .press("חזרה למהירות רגילה") {
-                withAnimation { fastLocked = false }
-                model.rate = 1
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).frame(height: 34).plateKey(Capsule())
+            .padding(5).contentShape(Rectangle())
+            .press("מהירות כפולה נעולה. לחיצה מחזירה למהירות הקודמת") {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { fastLocked = false }
+                model.rate = before
+                rest()
             }
             Spacer()
         }
-        .environment(\.layoutDirection, .rightToLeft)
         .padding(.top, 70)
     }
 
@@ -675,6 +687,50 @@ struct PlayerPage: View {
                 }
         }
         .padding(.bottom, 36)
+    }
+}
+
+/// Double speed under a finger: how fast it runs, above the finger, and beside it the way down to a lock that keeps it so.
+private struct FastTrack: View {
+    let press: PlayerPage.LongPress
+    let rate: Double
+    let need: CGFloat           // how far the finger goes
+    private let dots = 6
+    var body: some View {
+        GeometryReader { g in
+            // Beside the finger, toward the middle, so the hand never lies on it.
+            let x = min(g.size.width - 34, max(34, press.at.x + (press.at.x > g.size.width / 2 ? -58 : 58)))
+            let long = max(118, need), top = min(press.at.y + 14, g.size.height - long - 44)
+            ZStack {
+                Text("×\(rate.formatted())").font(.system(size: 21, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 20).frame(height: 46).bubble(Capsule())
+                    .position(x: min(g.size.width - 60, max(60, press.at.x)), y: max(44, press.at.y - 86))
+                TimelineView(.animation(paused: press.shut)) { time in
+                    let t = time.date.timeIntervalSinceReferenceDate
+                    ZStack {
+                        ForEach(0..<dots, id: \.self) { i in
+                            let place = CGFloat(i) / CGFloat(dots), passed = press.pull >= place + 0.08
+                            // A soft light that runs down, again and again.
+                            let run = (t / 1.5).truncatingRemainder(dividingBy: 1) * Double(dots + 3) - 1, near = max(0, 1 - abs(run - Double(i)) / 1.6)
+                            Circle().fill(.white.opacity(passed ? 1 : 0.24 + 0.5 * near))
+                                .frame(width: 6, height: 6)
+                                .scaleEffect(passed ? 1.2 : 1 + 0.25 * near)
+                                .shadow(color: .black.opacity(0.45), radius: 2)
+                                .position(x: x, y: top + place * (long - 26))
+                        }
+                    }
+                }
+                .opacity(press.shut ? 0 : 1)
+                Image(systemName: press.shut ? "lock.fill" : "lock.open.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 44, height: 44).bubble(Circle())
+                    .scaleEffect(press.shut ? 1.32 : 0.82 + 0.38 * press.pull)
+                    .position(x: x, y: top + long)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -862,6 +918,10 @@ private extension View {
             .shadow(color: .black.opacity(0.28), radius: 9, y: 3)
         }
         .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 0.6).allowsHitTesting(false))
+    }
+    /// A drop of Liquid Glass, for what comes for a moment under a finger.
+    @ViewBuilder func bubble<S: InsettableShape>(_ shape: S) -> some View {
+        if #available(iOS 26.0, *) { self.glassEffect(.regular.tint(.black.opacity(0.22)), in: shape) } else { self.plateKey(shape) }
     }
     /// Liquid Glass, a little dark so that white words are read over a bright scene.
     @ViewBuilder func glassCard(_ corner: CGFloat) -> some View {
@@ -1127,73 +1187,6 @@ private struct SoundMenu: View {
     }
 }
 
-/// Only what has no key of its own on the page.
-private struct MoreMenu: View {
-    enum Page { case main, speed, facts }
-    @ObservedObject var model: PlayerModel
-    @AppStorage("autoNext") private var next = true
-    @State private var page = Page.main
-    private static let speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-    private func name(_ v: Double) -> String { "\u{2066}×" + v.formatted(.number.precision(.fractionLength(1...2)).locale(Locale(identifier: "en_US"))) + "\u{2069}" }
-
-    var body: some View {
-        MenuBox(deep: true) {
-            switch page {
-            case .main:
-                MenuTitle(text: "הגדרות הניגון")
-                SettingRow(icon: "gauge.with.dots.needle.67percent", name: "מהירות ניגון", value: name(model.rate)) { page = .speed }
-                if model.isTV { SettingRow(icon: "forward.end", name: "מעבר לפרק הבא", value: next ? "אוטומטי" : "כבוי", opens: false) { next.toggle() } }
-                SettingRow(icon: "info.circle", name: "מידע טכני", value: "") { page = .facts }
-            case .speed:
-                MenuTitle(text: "מהירות ניגון") { page = .main }
-                ForEach(Self.speeds, id: \.self) { v in MenuRow(name: name(v), more: v == 1 ? "רגילה" : nil, on: model.rate == v) { model.rate = v } }
-            case .facts:
-                MenuTitle(text: "מידע טכני") { page = .main }
-                ForEach(facts, id: \.0) { f in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(f.0).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
-                        Spacer(minLength: 8)
-                        Text(f.1).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).multilineTextAlignment(.trailing).lineLimit(3).environment(\.layoutDirection, .leftToRight)
-                    }
-                    .padding(.horizontal, 20).padding(.vertical, 6)
-                }
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: page)
-    }
-
-    /// Here everything is said, also what the signs on the page leave out.
-    private var facts: [(String, String)] {
-        guard let s = model.source else { return [] }
-        let f = s.facts, rate = s.bytes.flatMap { b in model.length > 60 ? Double(b) * 8 / model.length / 1_000_000 : nil }
-        let all: [(String, String?)] = [("תוסף", s.addon), ("רזולוציה", f.lines == 0 ? nil : f.lines == 2160 ? "4K (2160p)" : "\(f.lines)p"), ("קידוד", f.codec),
-            ("פורמטים", f.every.isEmpty ? [f.hdr, f.sound].compactMap { $0 }.joined(separator: ", ") : f.every.joined(separator: ", ")), ("גודל", s.sizeText),
-            ("קצב ממוצע", rate.map { String(format: "%.1f Mbps", $0) }), ("כתוביות", model.picked.map { $0.addon }), ("קובץ", s.filename ?? s.title.replacingOccurrences(of: "\n", with: " "))]
-        return all.compactMap { p in p.1.flatMap { $0.isEmpty ? nil : (p.0, $0) } }
-    }
-}
-
-/// A picture, a name, and how it stands now at the far end. The arrow points the way Hebrew goes.
-private struct SettingRow: View {
-    let icon: String, name: String, value: String
-    var opens = true
-    let action: () -> Void
-    var body: some View {
-        Button { Haptics.tick(); action() } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(width: 24).foregroundStyle(.white.opacity(0.9))
-                Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 10)
-                Text(value).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).minimumScaleFactor(0.8)
-                Image(systemName: "chevron.forward").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.65)).opacity(opens ? 1 : 0).frame(width: 10)
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, 18).padding(.trailing, 16).frame(height: 42).contentShape(Rectangle())
-        }
-        .buttonStyle(TileStyle())
-    }
-}
-
 /// What the picture and the sound are, in small white frames. As many as there is room for, the most important first.
 private struct Badges: View {
     let facts: Source.Facts
@@ -1256,7 +1249,6 @@ private struct WordsMenu: View {
     enum Page { case main, which, timing, lines, look }
     @ObservedObject var model: PlayerModel
     @State private var page = Page.main
-    @State private var every = false            // all languages
     @State private var last: (track: Track?, outer: OuterSubtitle?)     // to turn on again what was turned off
 
     init(model: PlayerModel) {
@@ -1266,10 +1258,11 @@ private struct WordsMenu: View {
 
     private var all: [Track] { model.tracks.filter { $0.kind == .subtitle } }
     private var mine: String { Prefs.language.isEmpty ? "he" : Prefs.language }
-    /// The owner's language; English only where there is none in it.
-    private var shown: Set<String> { all.contains { $0.language == mine } || model.outer.contains { $0.language == mine } ? [mine] : ["en"] }
-    private var inside: [Track] { every ? all : all.filter { shown.contains($0.language) || $0.on } }
-    private var outer: [OuterSubtitle] { every ? model.outer : model.outer.filter { shown.contains($0.language) || $0 == model.picked } }
+    /// Hebrew and English only; and one that doesn't say, since it may be Hebrew.
+    private var shown: Set<String> { [mine, "he", "en", "und", ""] }
+    private func rank(_ l: String) -> Int { l == mine ? 0 : l == "he" ? 1 : l == "en" ? 2 : 3 }
+    private var inside: [Track] { all.filter { shown.contains($0.language) || $0.on }.sorted { rank($0.language) < rank($1.language) } }
+    private var outer: [OuterSubtitle] { let l = model.outer.filter { shown.contains($0.language) || $0 == model.picked }; return (0...3).flatMap { r in l.filter { rank($0.language) == r } } }
     private var on: Bool { model.picked != nil || all.contains(where: \.on) }
     private var current: String {
         if let p = model.picked { return p.addon }
@@ -1316,10 +1309,6 @@ private struct WordsMenu: View {
         MenuTitle(text: "כתוביות") { open(.main) }
         ForEach(Array(inside.enumerated()), id: \.element.id) { i, t in MenuRow(name: called(t.language, i), more: ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), on: t.on) { model.pick(t) } }
         ForEach(Array(outer.enumerated()), id: \.element.id) { i, s in MenuRow(name: called(s.language, inside.count + i), more: [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), on: model.picked == s) { model.pick(s) } }
-        if !every && model.outer.count + all.count > outer.count + inside.count {
-            MenuLine()
-            MenuRow(name: "כתוביות בשפות אחרות") { every = true }
-        }
     }
 
     @ViewBuilder private var timing: some View {
