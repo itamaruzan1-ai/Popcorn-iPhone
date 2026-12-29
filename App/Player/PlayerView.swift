@@ -211,7 +211,7 @@ struct PlayerPage: View {
             } else { Group { if p == .words { WordsMenu(model: model) } else if p == .more { MoreMenu(model: model) } else { SoundMenu(model: model) } }
                 .environment(\.layoutDirection, .rightToLeft)
                 .frame(width: p == .more ? 306 : 290)
-                .frame(maxHeight: min(460, size.height - foot - 18), alignment: .bottom)
+                .frame(maxHeight: min(460, size.height - foot - (p == .more && wide ? 76 : 18)), alignment: .bottom)       // below the name of the film
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(p == .more ? .leading : .trailing, side)
                 .padding(.bottom, foot)
@@ -553,6 +553,7 @@ struct PlayerPage: View {
                 if model.stage == .on {
                     VStack(spacing: wide ? 6 : 14) {
                         SeekBar(clock: model.clock, glimpse: model.glimpse, length: model.length, short: model.health == 0, seek: { model.seek($0) }, peek: { model.peek($0) }, touched: { hiding?.cancel() }, left: rest)
+                            .opacity(wide && menu != nil && menu != .devices ? 0 : 1).animation(.easeOut(duration: 0.2), value: menu)       // not behind a menu
                         if wide {
                             ZStack {
                                 HStack(spacing: 10) { lists; Spacer(); tracks }
@@ -1130,7 +1131,7 @@ private struct MoreMenu: View {
     @AppStorage("autoNext") private var next = true
     @State private var page = Page.main
     private static let speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-    private func name(_ v: Double) -> String { "×" + v.formatted(.number.precision(.fractionLength(1...2)).locale(Locale(identifier: "en_US"))) }
+    private func name(_ v: Double) -> String { "\u{2066}×" + v.formatted(.number.precision(.fractionLength(1...2)).locale(Locale(identifier: "en_US"))) + "\u{2069}" }
     private func short(_ r: SourceRule) -> String {
         switch r { case .auto: return "אוטומטי"; case .collector: return "AIOStreams"; case .telegram: return "StreamGram"; case .dub: return "דיבוב עברי" }
     }
@@ -1204,7 +1205,7 @@ private struct SettingRow: View {
                 Image(systemName: "chevron.forward").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.45)).opacity(opens ? 1 : 0).frame(width: 10)
             }
             .foregroundStyle(.white)
-            .padding(.leading, 18).padding(.trailing, 16).frame(height: 46).contentShape(Rectangle())
+            .padding(.leading, 18).padding(.trailing, 16).frame(height: 42).contentShape(Rectangle())
         }
         .buttonStyle(TileStyle())
     }
