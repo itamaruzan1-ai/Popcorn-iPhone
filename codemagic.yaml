@@ -28,6 +28,9 @@ workflows:
           curl -fsSL --retry 3 -o "$D/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
           unzip -q "$D/xcodegen.zip" -d "$D"
           "$D/xcodegen/bin/xcodegen" generate
+      - name: Bring the packages
+        script: |
+          for i in 1 2 3 4 5; do xcodebuild -project Popcorn.xcodeproj -scheme Popcorn -derivedDataPath build -resolvePackageDependencies && exit 0; sleep $((i * 10)); done; exit 1
       - name: Build (unsigned)
         script: |
           xcodebuild -project Popcorn.xcodeproj -scheme Popcorn \

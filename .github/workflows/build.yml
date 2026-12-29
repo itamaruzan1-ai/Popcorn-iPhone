@@ -32,6 +32,14 @@ jobs:
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
 
+      - name: Bring the packages
+        run: |
+          for i in 1 2 3 4 5; do
+            xcodebuild -project Popcorn.xcodeproj -scheme Popcorn -derivedDataPath build -resolvePackageDependencies > packages.log 2>&1 && exit 0
+            tail -3 packages.log; sleep $((i * 10))
+          done
+          exit 1
+
       - name: Build (unsigned)
         run: |
           set -o pipefail
