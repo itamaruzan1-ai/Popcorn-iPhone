@@ -268,6 +268,18 @@ final class TVLink: ObservableObject {
         return (try? await ask("addons", settings, of: Device(id: name), wait: 60))?["addons"] as? Int
     }
 
+    /// A wish for one title was changed on its page. The TV hears it now, or when it is on again.
+    func wishes() {
+        UserDefaults.standard.set(true, forKey: "tv.untold")
+        Task { await catchUp() }
+    }
+    private func catchUp() async {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: "tv.untold") else { return }
+        d.set(false, forKey: "tv.untold")
+        if await tell() == nil { d.set(true, forKey: "tv.untold") }
+    }
+
     // MARK: playing
 
     /// The very source that plays here goes with it, so the other one looks for nothing.
@@ -324,6 +336,7 @@ final class TVLink: ObservableObject {
             }
         }
         if now != playing { now = playing }
+        if let name, others.contains(where: { $0.id == name }) { await catchUp() }
     }
     private static func told(_ since: Date) -> [[String: Any]] {
         Watched.shared.since(since).map { m, part, s in

@@ -42,8 +42,9 @@ final class RuleBook: ObservableObject {
     subscript(_ m: MediaMatch) -> SourceRule {
         get { rules[m.id].flatMap(SourceRule.init) ?? .auto }
         set {
-            rules[m.id] = newValue == .auto ? nil : newValue.rawValue
+            rules[m.id] = newValue.rawValue             // also "automatic", so that the TV hears that a wish was taken back
             UserDefaults.standard.set(rules, forKey: "sourceRules")
+            TVLink.shared.wishes()
         }
     }
 }
