@@ -107,6 +107,10 @@ struct PlayerPage: View {
     @State private var light: CGFloat?          // the phone's own brightness, to give back
     @State private var curtain = true           // the popcorn, until the film is really there
     @State private var lain = false
+    @State private var chosen = false           // the screen was turned with the key, so it stays that way
+    @State private var offer: Offer?            // the phone was turned since: should the film follow?
+    @State private var offers = 0
+    private struct Offer: Equatable { let wide: Bool, angle: Double }
     @State private var arrived = false          // "הכתוביות נטענו"
     @State private var told = 0
     @State private var before = 1.0             // the speed before a long press
@@ -145,6 +149,7 @@ struct PlayerPage: View {
                 if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
+                if let o = offer { offered(o, g.size) }
                 if let p = card { sidePanel(p, g.size) }
                 if let m = menu { smallMenu(m, g.size) }
                 if sheet == .episodes { episodes(g.size) }
@@ -169,6 +174,9 @@ struct PlayerPage: View {
             if !Pad.on { PopcornDelegate.turns = [.landscape, .portrait] }
             rest()
         }
+        .onAppear { UIDevice.current.beginGeneratingDeviceOrientationNotifications() }
+        .onDisappear { UIDevice.current.endGeneratingDeviceOrientationNotifications() }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in phoneTurned() }
         .onChange(of: keysOn) { _, on in if on { model.peekReady() } }
         .onChange(of: model.wordsHere) { _, _ in tellWords() }
         .onChange(of: curtain) { _, on in if !on { tellWords() } }
@@ -268,6 +276,43 @@ struct PlayerPage: View {
         }
         .environment(\.layoutDirection, .rightToLeft)
         .allowsHitTesting(false)
+    }
+
+    /// With the key. From then on the phone may be turned as one likes, and the film stays as it was put.
+    private func turnTo(_ wide: Bool) {
+        chosen = true
+        withAnimation(.easeOut(duration: 0.15)) { offer = nil }
+        PopcornDelegate.turn(wide ? .landscape : .portrait, now: wide ? .landscapeRight : .portrait)
+    }
+    /// It doesn't turn by itself any more, but asks for a moment.
+    private func phoneTurned() {
+        let o = UIDevice.current.orientation
+        guard chosen, !Pad.on, o == .portrait || o.isLandscape else { return }
+        let screen = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.interfaceOrientation ?? .portrait
+        offers += 1
+        guard o.isLandscape != screen.isLandscape, !locked, !curtain else { return withAnimation(.easeOut(duration: 0.2)) { offer = nil } }
+        // It stands straight for whoever holds the phone, and not for the film.
+        let angle: Double = screen.isLandscape ? (screen == .landscapeRight ? -90 : 90) : (o == .landscapeLeft ? 90 : -90)
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { offer = Offer(wide: o.isLandscape, angle: angle) }
+        let mine = offers
+        Task {
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if mine == offers { withAnimation(.easeOut(duration: 0.25)) { offer = nil } }
+        }
+    }
+    private func offered(_ o: Offer, _ size: CGSize) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "rotate.right")
+            Text(o.wide ? "לסובב לרוחב" : "לסובב לאורך")
+        }
+        .environment(\.layoutDirection, .rightToLeft)
+        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+        .padding(.horizontal, 20).frame(height: 46).plateKey(Capsule())
+        .press(o.wide ? "לסובב את הסרט לרוחב" : "לסובב את הסרט לאורך") { turnTo(o.wide) }
+        .fixedSize()
+        .rotationEffect(.degrees(o.angle))
+        .offset(x: size.width * (o.angle < 0 ? 0.28 : -0.28))       // toward the hand
+        .transition(.opacity)
     }
 
     /// Once, when the film begins, the picture lies down.
@@ -528,7 +573,7 @@ struct PlayerPage: View {
                         rest()
                     }
                     Spacer()
-                    if !Pad.on { faint("rotate.right", "סיבוב המסך") { PopcornDelegate.turn([.landscape, .portrait], now: wide ? .portrait : .landscapeRight) } }
+                    if !Pad.on { faint("rotate.right", "סיבוב המסך") { turnTo(!wide) } }
                 }
                 .padding(.horizontal, side)
             }
