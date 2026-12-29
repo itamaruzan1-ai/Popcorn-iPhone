@@ -1095,8 +1095,10 @@ private struct MoreMenu: View {
 private struct Badges: View {
     let facts: Source.Facts
     private var all: [String] {
-        [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.imax ? "IMAX" : nil, facts.hdr?.uppercased(), facts.sound?.uppercased(), facts.codec].compactMap { $0 }
+        [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.imax ? "IMAX" : nil, facts.hdr, facts.sound, facts.codec].compactMap { $0 }
     }
+    /// The signs that the owner put in. Whatever has none is written.
+    private static let signs = ["IMAX": "imax", "Dolby Vision": "vision", "Atmos": "atmos", "TrueHD": "truehd", "DD+": "ddplus", "DTS": "dts", "DTS-HD MA": "dtshd"]
     var body: some View {
         let l = all
         if !l.isEmpty {
@@ -1109,11 +1111,16 @@ private struct Badges: View {
         }
     }
     private func row(_ l: [String]) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 8) {
             ForEach(l, id: \.self) { s in
-                Text(s).font(.system(size: 9.5, weight: .bold)).kerning(0.3).foregroundStyle(.white.opacity(0.9)).lineLimit(1).fixedSize()
+                if let f = Self.signs[s], let i = UIImage(named: "logo-" + f) {
+                    let high: CGFloat = f == "atmos" || f == "imax" ? 11.5 : 16         // two lines, or one
+                    Image(uiImage: i).renderingMode(.template).resizable().scaledToFit().frame(height: high).foregroundStyle(.white.opacity(0.92)).accessibilityLabel(s)
+                } else {
+                Text(s.uppercased()).font(.system(size: 9.5, weight: .bold)).kerning(0.3).foregroundStyle(.white.opacity(0.9)).lineLimit(1).fixedSize()
                     .padding(.horizontal, 5).frame(height: 16)
                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 0.7))
+                }
             }
         }
     }
@@ -1162,8 +1169,8 @@ private struct WordsMenu: View {
     private var outer: [OuterSubtitle] { every ? model.outer : model.outer.filter { shown.contains($0.language) || $0 == model.picked } }
     private var on: Bool { model.picked != nil || all.contains(where: \.on) }
     private var current: String {
-        if let p = model.picked { return [Language.name(p.language), p.addon].joined(separator: " · ") }
-        return all.first(where: \.on).map { Language.name($0.language) + " · בתוך הסרטון" } ?? "ללא"
+        if let p = model.picked { return p.addon }
+        return all.first(where: \.on).map { _ in "בתוך הסרטון" } ?? "ללא"
     }
 
     var body: some View {
@@ -1179,6 +1186,10 @@ private struct WordsMenu: View {
         .animation(.easeOut(duration: 0.18), value: page)
     }
     private func open(_ p: Page) { page = p }
+    /// The language is said only where it isn't the usual one; otherwise one thinks of the sound.
+    private func called(_ language: String, _ i: Int) -> String {
+        language == mine ? "כתוביות \(i + 1)" : language.isEmpty || language == "und" ? "כתוביות, שפה לא ידועה" : "כתוביות ב" + Language.name(language)
+    }
 
     @ViewBuilder private var main: some View {
         MenuTitle(text: "כתוביות")
@@ -1188,7 +1199,7 @@ private struct WordsMenu: View {
             model.pick(nil as OuterSubtitle?)
         }
         MenuLine()
-        MenuRow(name: "שפה", more: current, opens: true) { open(.which) }
+        MenuRow(name: "החלפת כתוביות", more: current, opens: true) { open(.which) }
         MenuRow(name: "סנכרון", more: model.delay == 0 ? "מסונכרן" : String(format: "%.1f שנ׳ %@", abs(model.delay), model.delay > 0 ? "מאוחר" : "מוקדם"), opens: true) { open(.timing) }
         MenuRow(name: "סגנון", more: "גודל \(Int((model.style.size * 100).rounded()))% · \(SubtitleStyle.colors[min(max(0, model.style.color), SubtitleStyle.colors.count - 1)].name)", opens: true) { open(.look) }
     }
@@ -1199,12 +1210,12 @@ private struct WordsMenu: View {
     }
 
     @ViewBuilder private var which: some View {
-        MenuTitle(text: "שפה") { open(.main) }
-        ForEach(inside) { t in MenuRow(name: Language.name(t.language), more: ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), on: t.on) { model.pick(t) } }
-        ForEach(outer) { s in MenuRow(name: Language.name(s.language), more: [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), on: model.picked == s) { model.pick(s) } }
+        MenuTitle(text: "כתוביות") { open(.main) }
+        ForEach(Array(inside.enumerated()), id: \.element.id) { i, t in MenuRow(name: called(t.language, i), more: ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), on: t.on) { model.pick(t) } }
+        ForEach(Array(outer.enumerated()), id: \.element.id) { i, s in MenuRow(name: called(s.language, inside.count + i), more: [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), on: model.picked == s) { model.pick(s) } }
         if !every && model.outer.count + all.count > outer.count + inside.count {
             MenuLine()
-            MenuRow(name: "שפות אחרות") { every = true }
+            MenuRow(name: "כתוביות בשפות אחרות") { every = true }
         }
     }
 

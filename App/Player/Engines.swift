@@ -178,6 +178,11 @@ private final class VideoLayer: CAMetalLayer {
     private let lock = NSLock()
     private var count = 0
     var drawn: Int { lock.withLock { count } }
+    /// Until a picture of the new shape is drawn the last one stays, whole and in its own proportions. Vulkan asks for it to be stretched.
+    override var contentsGravity: CALayerContentsGravity {
+        get { super.contentsGravity }
+        set { super.contentsGravity = .resizeAspect }
+    }
     override func nextDrawable() -> CAMetalDrawable? {
         lock.withLock { count += 1 }
         return super.nextDrawable()
@@ -478,6 +483,7 @@ final class MPVEngine: PlayerEngine {
             video.contentsScale = UIScreen.main.nativeScale
             video.framebufferOnly = true
             video.backgroundColor = UIColor.black.cgColor
+            video.contentsGravity = .resizeAspect
             layer.addSublayer(video)
             curtain.backgroundColor = .black
             curtain.contentMode = .scaleAspectFit

@@ -79,7 +79,7 @@ struct Source: Identifiable, Equatable {
             lines = has(#"\b(2160p?|4k|uhd)\b"#) ? 2160 : has(#"\b1440p?\b"#) ? 1440 : has(#"\b(1080[pi]?|fhd)\b"#) ? 1080 : has(#"\b720p?\b"#) ? 720 : has(#"\b(576|480|360)p?\b"#) ? 480 : 0
             hdr = has(#"\b(dv|dovi|dolby[ .]?vision)\b"#) ? "Dolby Vision" : has(#"\bhdr10(\+|plus)"#) ? "HDR10+" : has(#"\bhdr"#) ? "HDR" : nil
             codec = has(#"\bav1\b"#) ? "AV1" : has(#"\b(hevc|[hx][ .]?265)\b"#) ? "HEVC" : has(#"\b(avc|[hx][ .]?264)\b"#) ? "H.264" : nil
-            sound = has(#"\batmos\b"#) ? "Atmos" : has(#"\btrue[ .-]?hd\b"#) ? "TrueHD" : has(#"\bdts"#) ? "DTS" : has(#"\b(ddp|dd\+|e-?ac-?3)"#) ? "DD+" : nil
+            sound = has(#"\batmos\b"#) ? "Atmos" : has(#"\btrue[ .-]?hd\b"#) ? "TrueHD" : has(#"\bdts[ .-]?hd[ .-]?m"#) ? "DTS-HD MA" : has(#"\bdts"#) ? "DTS" : has(#"\b(ddp|dd\+|e-?ac-?3)"#) ? "DD+" : nil
             imax = has(#"\bimax\b"#)
             if let r = text.range(of: "[👤👥🌱]\u{FE0F}?\\s*[0-9]+", options: .regularExpression) { seeds = Int(text[r].filter { $0.isASCII && $0.isNumber }) }
             slow = has("uncached|⏳|⬇|\\bdownload\\b|not ready")
@@ -300,7 +300,8 @@ final class AddonStore: ObservableObject {
         (v as? [[String: Any]] ?? []).compactMap { o in
             guard let s = o["url"] as? String, let url = URL(string: s) else { return nil }
             return OuterSubtitle(url: url, language: Language.code(o["lang"] as? String ?? o["language"] as? String ?? ""),
-                                 name: o["label"] as? String ?? o["title"] as? String, addon: addon)
+                                 name: o["label"] as? String ?? o["title"] as? String, addon: addon,
+                                 release: [o["label"], o["title"], o["id"]].compactMap { $0 as? String }.max { $0.count < $1.count })
         }
     }
 

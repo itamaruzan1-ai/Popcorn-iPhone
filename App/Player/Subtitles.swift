@@ -7,6 +7,7 @@ struct OuterSubtitle: Identifiable, Hashable {
     let language: String        // "he"
     let name: String?
     let addon: String
+    var release: String?        // all that was said about it: mostly the name of the file it was made for
 }
 
 enum Language {

@@ -82,6 +82,9 @@ final class PlayerModel: ObservableObject {
 
     private var ids: [String] = []
     private var cues: [Cue] = []
+    private var files: [String: [Cue]] = [:]    // those that were read already
+    private var searching: Task<Void, Never>?   // for the words that fit best
+    private var compared = 0                      // how often others were compared with what is heard
     private var plainCues: [Cue] = []           // as they are in the file
     private var timeline: (id: String, lines: [Timeline.Reference])?
     private var fitter: Task<Void, Never>?
@@ -169,6 +172,9 @@ final class PlayerModel: ObservableObject {
         outer = []
         picked = nil
         cues = []
+        files = [:]
+        searching?.cancel()
+        compared = 0
         next = nil
         chosenWords = false
         broken = [:]
@@ -840,8 +846,9 @@ final class PlayerModel: ObservableObject {
         tellPhone()
     }
     func jump(_ s: Double) { seek((goal ?? clock.time) + s) }
-    func pick(_ t: Track) { if t.kind == .audio { soundSet = true }; engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
+    func pick(_ t: Track) { if t.kind == .subtitle { searching?.cancel() }; if t.kind == .audio { soundSet = true }; engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
     func pick(_ s: OuterSubtitle?) {
+        searching?.cancel()
         chosenWords = true
         engine?.pick(nil, kind: .subtitle)
         mark(nil, .subtitle)
@@ -875,7 +882,16 @@ final class PlayerModel: ObservableObject {
         if case .done = fitting { return }         // the whole file is in place already
         guard Prefs.sync, !byHand, picked != nil, !cues.isEmpty, !lines.contains(where: { abs($0 - t) < 0.05 }) else { return }
         lines = (lines + [t]).suffix(16)
-        guard let d = Sync.delay(lines, cues) else { return }
+        guard let d = Sync.delay(lines, cues) else {
+            // Sixteen lines, and nothing is at its place: these belong to another version.
+            if lines.count >= 16, !synced, !chosenWords, compared < 3, let p = picked {
+                compared += 1
+                let now = lines
+                lines = []
+                better(than: p) { Sync.delay(now, $0) != nil }
+            }
+            return
+        }
         if abs(d - delay) > 0.15 {
             delay = (d * 100).rounded() / 100
             say("הכתוביות סונכרנו")
@@ -899,6 +915,10 @@ final class PlayerModel: ObservableObject {
             }
             let f = await Task.detached { Sync.fit(file, to: lines) }.value
             guard !Task.isCancelled, source == s, plainCues == file else { return }
+            if f == nil, !asked, !chosenWords, let p = picked {
+                fitting = .idle
+                return better(than: p) { Sync.fit($0, to: lines) != nil }
+            }
             guard let f else {
                 fitting = .none("הכתוביות האלה לא מתאימות לגרסה הזאת של הסרט. כדאי לנסות אחרות מהרשימה.")
                 return
@@ -928,6 +948,77 @@ final class PlayerModel: ObservableObject {
         engine?.float()
     }
 
+    private var fullLength: Double { length > 0 ? length : Double(minutes ?? 0) * 60 }
+    /// Those of one language that weren't found to be broken, the ones made for this very file first.
+    private func ranked(_ language: String) -> [OuterSubtitle] {
+        let video = source.map { $0.filename ?? $0.title }
+        return outer.enumerated().filter { $0.element.language == language && broken[$0.element.id] == nil }
+            .map { (s: $0.element, worth: Fitting.alike($0.element.release, video) - Double($0.offset) * 0.15) }.sorted { $0.worth > $1.worth }.map(\.s)
+    }
+    /// Reads it, once, and looks whether it is really what it says. A message in place of the words is never shown.
+    private func read(_ s: OuterSubtitle) async -> [Cue]? {
+        if let f = files[s.id] { return f }
+        let r = await SubtitleFile.load(s.url)
+        guard !Task.isCancelled else { return nil }
+        if r.trouble == nil, Fitting.judge(r.cues, language: s.language, length: fullLength) != nil {
+            files[s.id] = r.cues
+            return r.cues
+        }
+        broken[s.id] = r.trouble ?? "הקובץ פגום"
+        return nil
+    }
+
+    /// A few are read together, and the one that fits this video best is shown. The slow ones aren't waited for.
+    private func find(_ language: String, _ nothing: @escaping () -> Void) {
+        searching?.cancel()
+        searching = Task {
+            for _ in 0..<4 {
+                let some = Array(ranked(language).prefix(4)), video = source.map { $0.filename ?? $0.title }
+                if some.isEmpty { break }
+                var best: (s: OuterSubtitle, worth: Double)?
+                await withTaskGroup(of: (Int, [Cue]?).self) { group in
+                    for (i, s) in some.enumerated() { group.addTask { (i, await self.read(s)) } }
+                    var waits = false
+                    for await (i, c) in group {
+                        if i < 0 { break }              // long enough
+                        guard let c else { continue }
+                        let s = some[i], worth = Fitting.alike(s.release, video) - Double(i) * 0.15 + (Fitting.judge(c, language: language, length: fullLength) ?? -20)
+                        if worth > best?.worth ?? -.infinity { best = (s, worth) }
+                        if !waits {
+                            waits = true
+                            group.addTask { try? await Task.sleep(nanoseconds: 2_000_000_000); return (-1, nil) }
+                        }
+                    }
+                    group.cancelAll()
+                }
+                guard !Task.isCancelled else { return }
+                if let best {
+                    guard picked == nil else { return }
+                    engine?.pick(nil, kind: .subtitle)
+                    mark(nil, .subtitle)
+                    return own(best.s)
+                }
+            }
+            if !Task.isCancelled { nothing() }
+        }
+    }
+
+    /// These are not in time with the video. Others of the same language are tried against it, and if one is, it takes their place.
+    private func better(than p: OuterSubtitle, _ fits: @escaping @Sendable ([Cue]) -> Bool) {
+        searching?.cancel()
+        searching = Task {
+            for s in ranked(p.language).prefix(12) where s != p {
+                guard let c = await read(s), !Task.isCancelled else { if Task.isCancelled { return }; continue }
+                let good = await Task.detached { fits(c) }.value
+                guard !Task.isCancelled, picked == p, !chosenWords, !byHand else { return }
+                if good {
+                    say("נמצאו כתוביות שמתאימות יותר")
+                    return own(s)
+                }
+            }
+        }
+    }
+
     private func own(_ s: OuterSubtitle?) {
         picked = s
         cues = []
@@ -941,19 +1032,22 @@ final class PlayerModel: ObservableObject {
         listen()
         guard let s else { return tellInside() }
         Task {
-            let r = await SubtitleFile.load(s.url)
+            let c = await read(s)
             guard picked == s else { return }
-            cues = r.cues
-            plainCues = r.cues
-            guard let trouble = r.trouble else {
+            if let c {
+                cues = c
+                plainCues = c
                 wordsHere += 1
                 if Prefs.sync { fit() }
                 return
             }
-            broken[s.id] = trouble
+            let trouble = broken[s.id] ?? "הקובץ פגום"
             picked = nil
-            // Another file in the same language, a few times.
-            if !chosenWords, broken.count < 6, let n = outer.first(where: { $0.language == s.language && broken[$0.id] == nil }) { return own(n) }
+            // Another one in the same language, also when this one was chosen by hand: nobody chose a message about an error.
+            if !ranked(s.language).isEmpty {
+                if chosenWords { say("הכתוביות האלה פגומות, מחליף לאחרות") }
+                return find(s.language) { [weak self] in self?.say("לא נמצאו כתוביות תקינות") }
+            }
             // mpv knows more kinds of files.
             if let m = engine as? MPVEngine {
                 let had = tracks.filter { $0.kind == .subtitle }.count
@@ -978,15 +1072,13 @@ final class PlayerModel: ObservableObject {
         if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == want }) {
             if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
             own(nil)
-        } else if picked == nil, let s = outer.first(where: { $0.language == want && broken[$0.id] == nil }) {
-            engine?.pick(nil, kind: .subtitle)
-            mark(nil, .subtitle)
-            own(s)
+        } else if picked == nil, !ranked(want).isEmpty {
+            find(want) { [weak self] in self?.choose() }        // none was good: whatever comes after it
         } else if picked == nil, asked, want == "he" {
             // No Hebrew anywhere: English is better than nothing.
             if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == "en" }) {
                 if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
-            } else if let s = outer.first(where: { $0.language == "en" && broken[$0.id] == nil }) { own(s) }
+            } else if !ranked("en").isEmpty { find("en") {} }
         }
     }
 
