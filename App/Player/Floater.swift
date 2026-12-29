@@ -27,6 +27,35 @@ final class Floater: NSObject {
     let press = FramePress()
     private var controller: AVPictureInPictureController?
     private var attempt: Task<Void, Never>?
+    private var begun = Date.distantPast, misses = 0
+
+    /// The phone doesn't always say that the window was closed, and then it is still thought to be open: the film goes on with no picture anywhere,
+    /// and the next time no window comes. The controller itself knows. true: it was so, and now it is put right.
+    func wake() -> Bool {
+        guard on, !open, Date().timeIntervalSince(begun) > 9 else { return false }
+        attempt?.cancel()
+        on = false
+        return true
+    }
+
+    /// While the film runs the window has to be possible at any moment. If the phone says for a few seconds that it isn't, everything is made anew.
+    func check() {
+        guard !on, !ready, let c = controller else { return }
+        if c.isPictureInPicturePossible { misses = 0; return }
+        misses += 1
+        guard misses >= 3 else { return }
+        misses = -12                            // not again and again, where it can't be helped
+        retire()
+        layer.sampleBufferRenderer.flush()
+        if let s = shape { prime(s.0, s.1) }
+    }
+
+    /// Only one may wait for the app to be left.
+    func retire() {
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
+        controller?.delegate = nil
+        controller = nil
+    }
 
     override init() {
         super.init()
@@ -70,6 +99,7 @@ final class Floater: NSObject {
     /// The frames are asked for; the window opens with the first of them.
     func begin() {
         on = true
+        begun = Date()
         ready = false
         prepare()
         press.waitForFirst()

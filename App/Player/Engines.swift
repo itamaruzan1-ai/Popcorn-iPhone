@@ -471,7 +471,7 @@ final class MPVEngine: PlayerEngine {
     private let floater = Floater()
     private var style = SubtitleStyle(), delay = 0.0, filled = false, bright = false
     private var now = (time: 0.0, length: 0.0, paused: false)
-    private var primed = Date.distantPast
+    private var primed = Date.distantPast, asked = Date.distantPast, checked = Date.distantPast
     private var away = false                    // the window was closed while the app was behind
 
     init() {
@@ -495,9 +495,20 @@ final class MPVEngine: PlayerEngine {
         case .time(let t):
             now.time = t
             // Now and then again: after another source, or whatever emptied the layer.
-            if !floater.on, !floater.ready, Date().timeIntervalSince(primed) > 20 {
-                primed = Date()
-                core?.shape { [weak self] w, h in Task { @MainActor in self?.floater.prime(w, h) } }
+            // At the very beginning the shape may not be known yet; then again in a moment, not in twenty seconds.
+            if !floater.on, !floater.ready, Date().timeIntervalSince(primed) > 20, Date().timeIntervalSince(asked) > 0.5 {
+                asked = Date()
+                core?.shape { [weak self] w, h in
+                    Task { @MainActor in
+                        guard let self, !self.floater.on, !self.floater.ready else { return }
+                        self.primed = Date()
+                        self.floater.prime(w, h)
+                    }
+                }
+            }
+            if Date().timeIntervalSince(checked) > 1.5, UIApplication.shared.applicationState == .active {
+                checked = Date()
+                if floater.wake() { floater.retire(); tell?(.floating(false)); back() } else if primed != .distantPast { floater.check() }
             }
         case .ready(let l): now.length = l; floater.prepare(); floater.refresh()
         case .paused(let p): now.paused = p; floater.refresh()
@@ -515,6 +526,7 @@ final class MPVEngine: PlayerEngine {
     /// The app is about to be left, or it was only a look at the notifications.
     func leaving(_ on: Bool) {
         if on {
+            if floater.wake() { tell?(.floating(false)) }
             guard !floater.on, !floater.ready, !now.paused, now.length > 0, floats else { return }
             floater.standBy()
             small()
@@ -524,6 +536,8 @@ final class MPVEngine: PlayerEngine {
         }
     }
     var standing: Bool { floater.ready }
+    /// The film is really seen somewhere.
+    var seen: Bool { floater.open }
 
     private func small() {
         core?.frames(true) { [weak self] bright in
@@ -559,7 +573,13 @@ final class MPVEngine: PlayerEngine {
 
     /// true: it goes on in its window, and nothing else is to be done.
     func behind(_ on: Bool) -> Bool {
+        if floater.wake() {
+            tell?(.floating(false))
+            if on { away = true; pause() } else { back() }
+            return true
+        }
         if on { return floater.on }
+        primed = .distantPast                   // what waited under the picture may be gone by now
         if floater.ready { leaving(false); return true }
         if away { back(); return true }
         if floater.on { floater.stop(); return true }
@@ -605,6 +625,7 @@ final class MPVEngine: PlayerEngine {
     func stop() {
         tell = nil
         if floater.on { floater.stop() }
+        floater.retire()
         core?.quit()
         core = nil
     }

@@ -1041,7 +1041,18 @@ final class PlayerModel: ObservableObject {
             }
             return
         }
-        guard !m.behind(on) else { return }
+        guard !m.behind(on) else {
+            // It goes on only where it is seen: sound without a window is not what was asked for.
+            if on, !Prefs.behind {
+                let time = UIApplication.shared.beginBackgroundTask()
+                Task {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    if !m.seen && UIApplication.shared.applicationState == .background { m.pause() }
+                    UIApplication.shared.endBackgroundTask(time)
+                }
+            }
+            return
+        }
         if on && !Prefs.behind { m.pause() }
         m.picture(!on)
     }
