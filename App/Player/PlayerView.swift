@@ -1098,7 +1098,7 @@ private struct Badges: View {
         [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.imax ? "IMAX" : nil, facts.hdr, facts.sound, facts.codec].compactMap { $0 }
     }
     /// The signs that the owner put in. Whatever has none is written.
-    private static let signs = ["IMAX": "imax", "Dolby Vision": "vision", "Atmos": "atmos", "TrueHD": "truehd", "DD+": "ddplus", "DTS": "dts", "DTS-HD MA": "dtshd"]
+    private static let signs = ["IMAX": "imax", "Dolby Vision": "vision", "HDR10+": "hdr10plus", "Atmos": "atmos", "TrueHD": "truehd", "DD+": "ddplus", "DTS": "dts", "DTS-HD MA": "dtshd"]
     var body: some View {
         let l = all
         if !l.isEmpty {
@@ -1114,7 +1114,7 @@ private struct Badges: View {
         HStack(spacing: 8) {
             ForEach(l, id: \.self) { s in
                 if let f = Self.signs[s], let i = UIImage(named: "logo-" + f) {
-                    let high: CGFloat = f == "atmos" || f == "imax" ? 11.5 : 16         // two lines, or one
+                    let high: CGFloat = f == "atmos" || f == "imax" || f == "hdr10plus" ? 11.5 : 16         // two lines, or one
                     Image(uiImage: i).renderingMode(.template).resizable().scaledToFit().frame(height: high).foregroundStyle(.white.opacity(0.92)).accessibilityLabel(s)
                 } else {
                 Text(s.uppercased()).font(.system(size: 9.5, weight: .bold)).kerning(0.3).foregroundStyle(.white.opacity(0.9)).lineLimit(1).fixedSize()
