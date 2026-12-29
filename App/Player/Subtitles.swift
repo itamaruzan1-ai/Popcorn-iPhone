@@ -282,7 +282,8 @@ struct SubtitleText: View {
                 .foregroundStyle(style.tone.color)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
-                .shadow(color: .black.opacity(min(1, edge)), radius: edge).shadow(color: .black.opacity(min(1, edge)), radius: edge).shadow(color: .black.opacity(0.7 * min(1, edge)), radius: 4 * edge, y: 1)
+                // A thin edge that is read on snow too, and a soft shade around it.
+                .shadow(color: .black.opacity(min(1, 0.9 * edge)), radius: 0.8 * edge).shadow(color: .black.opacity(min(1, 0.6 * edge)), radius: 1.2 * edge).shadow(color: .black.opacity(0.4 * min(1, edge)), radius: 5 * edge, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))

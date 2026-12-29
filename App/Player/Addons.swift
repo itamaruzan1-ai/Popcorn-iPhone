@@ -66,6 +66,7 @@ struct Source: Identifiable, Equatable {
         var tongues = Set<String>()     // languages it names, "*" for several
         var slow = false                // not on the server yet
         var imax = false
+        var enhanced = false            // "IMAX Enhanced", a sign of its own
         var dub = false                 // to Hebrew
         var bytes: Int64?               // as it is written there
         var fake = false                // a message that looks like a source
@@ -81,6 +82,7 @@ struct Source: Identifiable, Equatable {
             codec = has(#"\bav1\b"#) ? "AV1" : has(#"\b(hevc|[hx][ .]?265)\b"#) ? "HEVC" : has(#"\b(avc|[hx][ .]?264)\b"#) ? "H.264" : nil
             sound = has(#"\batmos\b"#) ? "Atmos" : has(#"\btrue[ .-]?hd\b"#) ? "TrueHD" : has(#"\bdts[ .-]?hd[ .-]?m"#) ? "DTS-HD MA" : has(#"\bdts"#) ? "DTS" : has(#"\b(ddp|dd\+|e-?ac-?3)"#) ? "DD+" : nil
             imax = has(#"\bimax\b"#)
+            enhanced = has(#"\bimax[ ._-]*enhanced\b"#)
             if let r = text.range(of: "[👤👥🌱]\u{FE0F}?\\s*[0-9]+", options: .regularExpression) { seeds = Int(text[r].filter { $0.isASCII && $0.isNumber }) }
             slow = has("uncached|⏳|⬇|\\bdownload\\b|not ready")
             dub = has("מדובב|דיבוב לעברית|דיבוב עברי|דובר עברית|heb(rew)?[ .-]?dub|dub(bed)?[ .-]?heb") && !has("(לא|אינו|ללא) (מדובב|דיבוב)")

@@ -133,8 +133,10 @@ struct PlayerPage: View {
                 VolumeKnob().frame(width: 100, height: 30).clipped().allowsHitTesting(false)       // under the picture, where nobody sees it
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
-                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes)
-                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? 300 : 0) }
+                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes, over: menu != nil && !beside)
+                        .padding(.leading, menu == .more && beside ? 300 : 0)
+                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && menu != .more && beside ? 300 : 0)
+                        .animation(.easeInOut(duration: 0.32), value: menu) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.waiting && model.stage == .on { Filling(clock: model.clock, net: model.net) }
                 feedback
@@ -208,7 +210,7 @@ struct PlayerPage: View {
                     .padding(.top, top)
             } else { Group { if p == .words { WordsMenu(model: model) } else if p == .more { MoreMenu(model: model) } else { SoundMenu(model: model) } }
                 .environment(\.layoutDirection, .rightToLeft)
-                .frame(width: 290)
+                .frame(width: p == .more ? 306 : 290)
                 .frame(maxHeight: min(460, size.height - foot - 18), alignment: .bottom)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(p == .more ? .leading : .trailing, side)
@@ -216,7 +218,8 @@ struct PlayerPage: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .transition(.scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : p == .more ? 0.08 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
+        .transition(p == .more ? .scale(scale: 0.12, anchor: UnitPoint(x: (side + 74) / max(1, size.width), y: 1 - (foot - (wide ? 34 : 42)) / max(1, size.height))).combined(with: .opacity)
+                    : .scale(scale: 0.6, anchor: UnitPoint(x: p == .devices ? 0.8 : 0.92, y: p == .devices ? 0.1 : 0.86)).combined(with: .opacity))
     }
 
     private func episodes(_ size: CGSize) -> some View {
@@ -576,6 +579,9 @@ struct PlayerPage: View {
                     if !Pad.on { faint("rotate.right", "סיבוב המסך") { turnTo(!wide) } }
                 }
                 .padding(.horizontal, side)
+                .opacity(menu == nil ? 1 : 0)           // nothing peeps out from behind a menu
+                .allowsHitTesting(menu == nil)
+                .animation(.easeOut(duration: 0.2), value: menu)
             }
         }
     }
@@ -595,7 +601,7 @@ struct PlayerPage: View {
         // As large as the pair on the other side.
         HStack(spacing: 0) {
             bare("list.bullet.rectangle", "מקורות") { sheet = .sources }
-            bare("gearshape", "הגדרות הניגון") { sheet = .more }
+            bare("gearshape", "הגדרות הניגון") { sheet = .more }.rotationEffect(.degrees(sheet == .more ? 60 : 0))
         }
         .padding(.horizontal, 5).plateKey(Capsule())
         if model.isTV {
@@ -675,6 +681,7 @@ private struct Words: View {
     let screen: CGSize
     let lifted: Bool            // above the keys while they are shown
     let strip: Bool             // above the episodes
+    let over: Bool              // a menu is open below: onto the film itself
     /// On a phone that stands the film is a band in the middle, and the words belong right under it, not far below.
     private var base: Double {
         let tall = screen.height > screen.width * 1.3
@@ -686,8 +693,9 @@ private struct Words: View {
             SubtitleText(text: clock.words, style: style, screen: screen)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, max(base, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
-        .animation(.easeOut(duration: 0.2), value: lifted)
+        .padding(.bottom, over ? (screen.height - screen.width * 9 / 16) / 2 + 10 : max(base, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
+        .animation(.spring(response: 0.42, dampingFraction: 0.9), value: lifted)
+        .animation(.easeInOut(duration: 0.32), value: over)
         .animation(.easeOut(duration: 0.3), value: strip)
         .allowsHitTesting(false)
     }
@@ -743,7 +751,7 @@ private struct SeekBar: View {
                     Capsule().fill(.white.opacity(0.2))
                     Capsule().fill(short ? Color(red: 1, green: 0.74, blue: 0.25).opacity(0.85) : .white.opacity(0.36)).frame(width: w * ready)
                         .animation(.easeInOut(duration: 1.2), value: ready)
-                        .animation(.easeInOut(duration: 0.8), value: short)
+                        .animation(.easeInOut(duration: 1.8), value: short)
                     Capsule().fill(.white).frame(width: w * part)
                     let dot: CGFloat = held == nil ? 13 : 20
                     Circle().fill(.white).frame(width: dot, height: dot).shadow(color: .black.opacity(0.45), radius: 3)
@@ -841,7 +849,14 @@ private struct SeekBar: View {
 /// Dark plates for the keys of the player. Glass doesn't fade with the page, it vanishes.
 private extension View {
     func plateKey<S: InsettableShape>(_ shape: S) -> some View {
-        background(shape.fill(Color(white: 0.1).opacity(0.66))).overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.7).allowsHitTesting(false))
+        background {
+            ZStack {
+                shape.fill(Color(white: 0.07).opacity(0.46))
+                shape.fill(LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.02), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom))      // light from above
+            }
+            .shadow(color: .black.opacity(0.28), radius: 9, y: 3)
+        }
+        .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 0.6).allowsHitTesting(false))
     }
     /// Liquid Glass, a little dark so that white words are read over a bright scene.
     @ViewBuilder func glassCard(_ corner: CGFloat) -> some View {
@@ -959,12 +974,14 @@ private struct EpisodeStrip: View {
 
 /// As tall as what is in it, and it scrolls only when there is no room.
 private struct MenuBox<Content: View>: View {
+    var deep = false            // more of the film melts behind it
     @ViewBuilder let content: () -> Content
     var body: some View {
         ViewThatFits(in: .vertical) {
             rows
             ScrollView { rows }.scrollIndicators(.hidden)
         }
+        .background { if deep { RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.ultraThinMaterial) } }
         .glassCard(26)
     }
     private var rows: some View { VStack(alignment: .leading, spacing: 0) { content() }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading) }
@@ -1105,34 +1122,91 @@ private struct SoundMenu: View {
     }
 }
 
-/// How it plays: the speed, the size, and what holds for this title.
+/// How it plays, one line for each thing: what it is, and how it stands now.
 private struct MoreMenu: View {
-    enum Page { case main, speed, rule }
+    enum Page { case main, speed, rule, sleep, facts }
     @ObservedObject var model: PlayerModel
     @ObservedObject private var rules = RuleBook.shared
     @AppStorage("autoNext") private var next = true
     @State private var page = Page.main
     private static let speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
-    private func name(_ v: Double) -> String { v == 1 ? "רגילה" : "×\(v.formatted())" }
+    private func name(_ v: Double) -> String { "×" + v.formatted(.number.precision(.fractionLength(1...2)).locale(Locale(identifier: "en_US"))) }
+    private func short(_ r: SourceRule) -> String {
+        switch r { case .auto: return "אוטומטי"; case .collector: return "AIOStreams"; case .telegram: return "StreamGram"; case .dub: return "דיבוב עברי" }
+    }
+    private var ending: String { model.isTV ? "בסוף הפרק" : "בסוף הסרט" }
+    private func sleep(_ now: Date) -> String {
+        switch model.sleep {
+        case .off: return "כבוי"
+        case .ending: return ending
+        case .minutes: return "עוד \(max(1, Int(((model.sleepAt ?? now).timeIntervalSince(now) / 60).rounded(.up)))) דק׳"
+        }
+    }
 
     var body: some View {
-        MenuBox {
+        MenuBox(deep: true) {
             switch page {
             case .main:
                 MenuTitle(text: "הגדרות הניגון")
-                MenuRow(name: "מהירות", more: name(model.rate), opens: true) { page = .speed }
-                MenuRow(name: "מילוי המסך", on: model.filled) { model.filled.toggle() }
-                if model.isTV { MenuRow(name: "לעבור לבד לפרק הבא", on: next) { next.toggle() } }
-                MenuLine()
-                MenuRow(name: "מקור מועדף", more: rules[model.match].name, opens: true) { page = .rule }
+                SettingRow(icon: "gauge.with.dots.needle.67percent", name: "מהירות ניגון", value: name(model.rate)) { page = .speed }
+                SettingRow(icon: "aspectratio", name: "התאמת תצוגה", value: model.filled ? "מילוי המסך" : "תמונה מלאה", opens: false) { model.filled.toggle() }
+                SettingRow(icon: "square.stack.3d.up", name: "מקור מועדף", value: short(rules[model.match])) { page = .rule }
+                if model.isTV { SettingRow(icon: "forward.end", name: "מעבר לפרק הבא", value: next ? "אוטומטי" : "כבוי", opens: false) { next.toggle() } }
+                TimelineView(.periodic(from: .now, by: 20)) { c in SettingRow(icon: "moon.zzz", name: "טיימר שינה", value: sleep(c.date)) { page = .sleep } }
+                SettingRow(icon: "info.circle", name: "מידע טכני", value: "") { page = .facts }
             case .speed:
-                MenuTitle(text: "מהירות") { page = .main }
-                ForEach(Self.speeds, id: \.self) { v in MenuRow(name: name(v), on: model.rate == v) { model.rate = v } }
+                MenuTitle(text: "מהירות ניגון") { page = .main }
+                ForEach(Self.speeds, id: \.self) { v in MenuRow(name: name(v), more: v == 1 ? "רגילה" : nil, on: model.rate == v) { model.rate = v } }
             case .rule:
                 MenuTitle(text: "מקור מועדף, מהפעם הבאה") { page = .main }
                 ForEach(SourceRule.allCases, id: \.self) { r in MenuRow(name: r.name, on: rules[model.match] == r) { rules[model.match] = r } }
+            case .sleep:
+                MenuTitle(text: "טיימר שינה") { page = .main }
+                MenuRow(name: "כבוי", on: model.sleep == .off) { model.fallAsleep(.off); page = .main }
+                ForEach([15, 30, 45, 60, 90], id: \.self) { m in MenuRow(name: "\(m) דקות", on: model.sleep == .minutes(m)) { model.fallAsleep(.minutes(m)); page = .main } }
+                MenuRow(name: ending, on: model.sleep == .ending) { model.fallAsleep(.ending); page = .main }
+            case .facts:
+                MenuTitle(text: "מידע טכני") { page = .main }
+                ForEach(facts, id: \.0) { f in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(f.0).font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
+                        Spacer(minLength: 8)
+                        Text(f.1).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).multilineTextAlignment(.trailing).lineLimit(3).environment(\.layoutDirection, .leftToRight)
+                    }
+                    .padding(.horizontal, 20).padding(.vertical, 6)
+                }
             }
         }
+        .animation(.easeOut(duration: 0.18), value: page)
+    }
+
+    private var facts: [(String, String)] {
+        guard let s = model.source else { return [] }
+        let f = s.facts, rate = s.bytes.flatMap { b in model.length > 60 ? Double(b) * 8 / model.length / 1_000_000 : nil }
+        let all: [(String, String?)] = [("תוסף", s.addon), ("רזולוציה", f.lines == 0 ? nil : f.lines == 2160 ? "4K (2160p)" : "\(f.lines)p"), ("טווח צבע", f.hdr), ("קידוד", f.codec), ("שמע", f.sound), ("גודל", s.sizeText),
+            ("קצב ממוצע", rate.map { String(format: "%.1f Mbps", $0) }), ("כתוביות", model.picked.map { $0.addon }), ("קובץ", s.filename ?? s.title.replacingOccurrences(of: "\n", with: " "))]
+        return all.compactMap { p in p.1.flatMap { $0.isEmpty ? nil : (p.0, $0) } }
+    }
+}
+
+/// A picture, a name, and how it stands now at the far end. The arrow points the way Hebrew goes.
+private struct SettingRow: View {
+    let icon: String, name: String, value: String
+    var opens = true
+    let action: () -> Void
+    var body: some View {
+        Button { Haptics.tick(); action() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(width: 24).foregroundStyle(.white.opacity(0.9))
+                Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 10)
+                Text(value).font(.system(size: 14)).foregroundStyle(.white.opacity(0.58)).lineLimit(1).minimumScaleFactor(0.8)
+                Image(systemName: "chevron.forward").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.45)).opacity(opens ? 1 : 0).frame(width: 10)
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 18).padding(.trailing, 16).frame(height: 46).contentShape(Rectangle())
+        }
+        .buttonStyle(TileStyle())
     }
 }
 
@@ -1140,10 +1214,10 @@ private struct MoreMenu: View {
 private struct Badges: View {
     let facts: Source.Facts
     private var all: [String] {
-        [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.imax ? "IMAX" : nil, facts.hdr, facts.sound, facts.codec].compactMap { $0 }
+        [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.enhanced ? "IMAX Enhanced" : facts.imax ? "IMAX" : nil, facts.hdr, facts.sound].compactMap { $0 }
     }
     /// The signs that the owner put in. Whatever has none is written.
-    private static let signs = ["IMAX": "imax", "Dolby Vision": "vision", "HDR10+": "hdr10plus", "Atmos": "atmos", "TrueHD": "truehd", "DD+": "ddplus", "DTS": "dts", "DTS-HD MA": "dtshd"]
+    private static let signs = ["IMAX": "imax", "IMAX Enhanced": "imaxplus", "Dolby Vision": "vision", "HDR10+": "hdr10plus", "Atmos": "atmos", "TrueHD": "truehd", "DD+": "ddplus", "DTS": "dts", "DTS-HD MA": "dtshd"]
     var body: some View {
         let l = all
         if !l.isEmpty {
@@ -1156,10 +1230,10 @@ private struct Badges: View {
         }
     }
     private func row(_ l: [String]) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             ForEach(l, id: \.self) { s in
                 if let f = Self.signs[s], let i = UIImage(named: "logo-" + f) {
-                    let high: CGFloat = f == "atmos" || f == "imax" || f == "hdr10plus" ? 11.5 : 16         // two lines, or one
+                    let high: CGFloat = f == "imax" ? 9.8 : f == "atmos" || f == "hdr10plus" ? 11.5 : 16         // one line, or two: the letters come out alike
                     Image(uiImage: i).renderingMode(.template).resizable().scaledToFit().frame(height: high).foregroundStyle(.white.opacity(0.92)).accessibilityLabel(s)
                 } else {
                 Text(s.uppercased()).font(.system(size: 9.5, weight: .bold)).kerning(0.3).foregroundStyle(.white.opacity(0.9)).lineLimit(1).fixedSize()
