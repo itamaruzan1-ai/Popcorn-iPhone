@@ -302,12 +302,28 @@ final class TVLink: ObservableObject {
         if let w = words { q["words"] = ["url": w.url.absoluteString, "lang": w.language, "name": w.name ?? "", "addon": w.addon, "delay": delay] as [String: Any] }
         _ = try await ask("play", q, of: to, wait: 4)
         now = Now(device: to, match: m, episode: episode, at: at ?? 0, paused: false)
+        if to.kind == .tv { TVIsland.shared.begin(m, episode) }
     }
 
     /// The film goes on here, from the same moment, and stops there.
+    /// What the TV plays this moment, for the small remote.
+    struct Playing { let match: MediaMatch, episode: Episode?, at: Double, length: Double, paused: Bool, on: Bool, more: Bool }
+    enum Answer { case on(Playing), nothing, silent }
+    /// A key of the small remote; an empty one only asks.
+    func act(_ what: String) async -> Answer {
+        guard let name else { return .nothing }
+        do {
+            let a = try await ask("do", ["act": what], of: Device(id: name), wait: 5)
+            guard let n = a["now"] as? [String: Any], let m = Self.match(n["t"]) else { return .nothing }
+            return .on(Playing(match: m, episode: Self.episode(n), at: n["at"] as? Double ?? 0, length: n["l"] as? Double ?? 0, paused: n["paused"] as? Bool ?? false,
+                               on: n["on"] as? Bool ?? true, more: n["more"] as? Bool ?? false))
+        } catch Trouble.other(_) { return .nothing } catch { return .silent }
+    }
+
     func take() async throws {
         guard let there = now?.device else { return }
         let a = try await ask("take", of: there, wait: 8)
+        if there.kind == .tv { TVIsland.shared.end() }
         now = nil
         guard let m = Self.match(a["t"]) else { throw Trouble.other("שם כבר לא מתנגן כלום") }
         PlayerCenter.shared.go(PlayRequest(match: m, episode: Self.episode(a), at: a["at"] as? Double ?? 0, source: (a["source"] as? [String: Any]).flatMap(Source.sent)))
