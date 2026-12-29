@@ -42,9 +42,32 @@ final class RuleBook: ObservableObject {
     subscript(_ m: MediaMatch) -> SourceRule {
         get { rules[m.id].flatMap(SourceRule.init) ?? .auto }
         set {
+            Door.forget(m.id)
             rules[m.id] = newValue.rawValue             // also "automatic", so that the TV hears that a wish was taken back
             UserDefaults.standard.set(rules, forKey: "sourceRules")
             TVLink.shared.wishes()
+        }
+    }
+}
+
+/// Through which door a title was reached. Whoever comes from the page of the dubbed ones wants it dubbed, and whoever finds the same film
+/// among the cartoons wants the film itself. What was chosen by hand for a title is stronger than both.
+@MainActor
+enum Door {
+    private static var dubbed: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "doors.dubbed") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "doors.dubbed") }
+    }
+    static func forget(_ id: String) { if dubbed.contains(id) { dubbed.removeAll { $0 == id } } }
+
+    static func came(_ m: MediaMatch, by f: WatchFilter) {
+        let rules = RuleBook.shared
+        if f == .dubbed {
+            guard rules[m] == .auto else { return }
+            rules[m] = .dub
+            dubbed.append(m.id)
+        } else if dubbed.contains(m.id), f != .all || Taste.shared.progress(m) == nil {
+            rules[m] = .auto            // on the first page a film that was begun goes on as it was
         }
     }
 }

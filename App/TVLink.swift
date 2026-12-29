@@ -271,8 +271,13 @@ final class TVLink: ObservableObject {
     /// A wish for one title was changed on its page. The TV hears it now, or when it is on again.
     func wishes() {
         UserDefaults.standard.set(true, forKey: "tv.untold")
-        Task { await catchUp() }
+        telling?.cancel()
+        telling = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)       // several come together
+            if !Task.isCancelled { await catchUp() }
+        }
     }
+    private var telling: Task<Void, Never>?
     private func catchUp() async {
         let d = UserDefaults.standard
         guard d.bool(forKey: "tv.untold") else { return }
