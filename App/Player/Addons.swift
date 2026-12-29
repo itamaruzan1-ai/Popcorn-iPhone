@@ -66,6 +66,7 @@ struct Source: Identifiable, Equatable {
         var tongues = Set<String>()     // languages it names, "*" for several
         var slow = false                // not on the server yet
         var imax = false
+        var every: [String] = []        // all the formats it names, also those that are part of another
         var enhanced = false            // "IMAX Enhanced", a sign of its own
         var dub = false                 // to Hebrew
         var bytes: Int64?               // as it is written there
@@ -83,6 +84,8 @@ struct Source: Identifiable, Equatable {
             sound = has(#"\batmos\b"#) ? "Atmos" : has(#"\btrue[ .-]?hd\b"#) ? "TrueHD" : has(#"\bdts[ .-]?hd[ .-]?m"#) ? "DTS-HD MA" : has(#"\bdts"#) ? "DTS" : has(#"\b(ddp|dd\+|e-?ac-?3)"#) ? "DD+" : nil
             imax = has(#"\bimax\b"#)
             enhanced = has(#"\bimax[ ._-]*enhanced\b"#)
+            every = [("IMAX Enhanced", #"\bimax[ ._-]*enhanced\b"#), ("Dolby Vision", #"\b(dv|dovi|dolby[ .]?vision)\b"#), ("HDR10+", #"\bhdr10(\+|plus)"#), ("HDR10", #"\bhdr(10)?(?![0-9+p])\b"#),
+                     ("Atmos", #"\batmos\b"#), ("TrueHD", #"\btrue[ .-]?hd\b"#), ("DTS-HD MA", #"\bdts[ .-]?hd[ .-]?m"#), ("DD+", #"\b(ddp|dd\+|e-?ac-?3)"#)].filter { has($0.1) }.map(\.0)
             if let r = text.range(of: "[👤👥🌱]\u{FE0F}?\\s*[0-9]+", options: .regularExpression) { seeds = Int(text[r].filter { $0.isASCII && $0.isNumber }) }
             slow = has("uncached|⏳|⬇|\\bdownload\\b|not ready")
             dub = has("מדובב|דיבוב לעברית|דיבוב עברי|דובר עברית|heb(rew)?[ .-]?dub|dub(bed)?[ .-]?heb") && !has("(לא|אינו|ללא) (מדובב|דיבוב)")

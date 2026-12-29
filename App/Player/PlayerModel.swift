@@ -814,9 +814,8 @@ final class PlayerModel: ObservableObject {
         Watched.shared.save()
         if let n = next {
             if let id = match.tmdb { Episodes.remember(show: id, season: n.season, number: n.number) }
-            if Prefs.next, sleep != .ending { return go(n) }
+            if Prefs.next { return go(n) }
         }
-        if sleep == .ending { UIApplication.shared.isIdleTimerDisabled = false }
         closing = true
     }
 
@@ -836,34 +835,7 @@ final class PlayerModel: ObservableObject {
 
     // MARK: control
 
-    // MARK: falling asleep
-
-    enum Sleep: Hashable { case off, minutes(Int), ending }
-    @Published private(set) var sleep = Sleep.off
-    @Published private(set) var sleepAt: Date?
-    private var sleeper: Task<Void, Never>?
-    func fallAsleep(_ s: Sleep) {
-        sleeper?.cancel()
-        sleep = s
-        sleepAt = nil
-        guard case .minutes(let m) = s else { return }
-        let end = Date().addingTimeInterval(Double(m) * 60)
-        sleepAt = end
-        sleeper = Task {
-            // By the clock on the wall, also after the app was asleep itself.
-            while !Task.isCancelled, Date() < end { try? await Task.sleep(nanoseconds: 1_000_000_000) }
-            guard !Task.isCancelled else { return }
-            sleep = .off
-            sleepAt = nil
-            engine?.pause()
-            say("טיימר השינה עצר את הניגון")
-            UIApplication.shared.isIdleTimerDisabled = false        // and the phone may close its eyes too
-        }
-    }
-
-    func toggle() {
-        if paused { UIApplication.shared.isIdleTimerDisabled = true; engine?.play() } else { engine?.pause() }
-    }
+    func toggle() { paused ? engine?.play() : engine?.pause() }
     func seek(_ t: Double) {
         let to = max(0, length > 0 ? min(t, length - 1) : t)
         goal = to

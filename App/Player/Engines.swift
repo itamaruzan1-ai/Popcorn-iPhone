@@ -689,7 +689,7 @@ final class MPVEngine: PlayerEngine {
         let long = language.isEmpty ? nil : Locale.LanguageCode(language).identifier(.alpha3)
         core?.set("alang", [language, long].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ","))
     }
-    func words(_ s: String) { floater.press.say(s, size: style.pip ?? SubtitleStyle.usualPip) }
+    func words(_ s: String) { floater.press.say(s, size: style.pip ?? SubtitleStyle.usualPip, style: style) }
     /// A track inside the video that isn't shown, only listened to.
     func listen(_ t: Track?) { core?.set("secondary-sid", t?.id ?? "no") }
 
@@ -715,7 +715,7 @@ final class MPVEngine: PlayerEngine {
         core?.scale(small ? s.pip ?? SubtitleStyle.usualPip : s.size, narrow: room.height > 1 ? room.width / room.height : 1)
         core?.set("sub-color", small && bright ? "#999999" : s.tone.hex)
         core?.set("sub-pos", "\(Int(100 - s.height * 100))")
-        core?.set("sub-bold", s.bold == true ? "yes" : "no")
+        core?.set("sub-bold", s.strength > 0 ? "yes" : "no")
         core?.set("sub-outline-size", String(format: "%.2f", 1.65 * (s.outline ?? 1)))
         core?.set("sub-delay", String(format: "%.2f", delay))
     }

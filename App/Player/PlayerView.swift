@@ -133,9 +133,9 @@ struct PlayerPage: View {
                 VolumeKnob().frame(width: 100, height: 30).clipped().allowsHitTesting(false)       // under the picture, where nobody sees it
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
-                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes, over: menu != nil && !beside)
-                        .padding(.leading, menu == .more && beside ? 300 : 0)
-                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && menu != .more && beside ? 300 : 0)
+                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes, tight: menu != nil, over: menu != nil && !beside)
+                        .padding(.leading, menu == .more && beside ? menuRoom(306) : 0)
+                        .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && menu != .more && beside ? menuRoom(290) : 0)
                         .animation(.easeInOut(duration: 0.32), value: menu) }
                 FingerPad(tell: finger).accessibilityHidden(true)
                 if model.waiting && model.stage == .on { Filling(clock: model.clock, net: model.net) }
@@ -191,6 +191,7 @@ struct PlayerPage: View {
     }
 
     private func away() { sheet = nil; rest() }
+    private func menuRoom(_ width: CGFloat) -> CGFloat { max(20, max(Self.edges.left, Self.edges.right) + 12) + width + 12 }
     /// Anywhere outside puts it away.
     private var outside: some View { Color.black.opacity(0.001).onTapGesture(perform: away).accessibilityHidden(true) }
 
@@ -532,8 +533,10 @@ struct PlayerPage: View {
                         Text(model.title).font(.system(size: 19, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
                         HStack(spacing: 8) {
                             if let s = model.subtitle { Text(s).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.75)).lineLimit(1).layoutPriority(-1) }
-                            if model.stage == .on, let f = model.source?.facts { Badges(facts: f) }
+                            if model.stage == .on, let f = model.source?.facts { Badges(facts: f).transition(.opacity) }
                         }
+                        .frame(height: 17, alignment: .leading)        // the place is kept, so nothing moves when they come
+                        .animation(.easeInOut(duration: 0.4), value: model.stage == .on ? model.source?.id : nil)
                     }
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.5), radius: 4)
@@ -682,6 +685,7 @@ private struct Words: View {
     let screen: CGSize
     let lifted: Bool            // above the keys while they are shown
     let strip: Bool             // above the episodes
+    var tight = false
     let over: Bool              // a menu is open below: onto the film itself
     /// On a phone that stands the film is a band in the middle, and the words belong right under it, not far below.
     private var base: Double {
@@ -691,7 +695,7 @@ private struct Words: View {
     var body: some View {
         VStack {
             Spacer()
-            SubtitleText(text: clock.words, style: style, screen: screen)
+            SubtitleText(text: clock.words, style: style, screen: screen, tight: tight)
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, over ? (screen.height - screen.width * 9 / 16) / 2 + 10 : max(base, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
@@ -982,7 +986,7 @@ private struct MenuBox<Content: View>: View {
             rows
             ScrollView { rows }.scrollIndicators(.hidden)
         }
-        .background { if deep { RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.ultraThinMaterial) } }
+        .background { if deep { RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.regularMaterial) } }
         .glassCard(26)
     }
     private var rows: some View { VStack(alignment: .leading, spacing: 0) { content() }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading) }
@@ -997,7 +1001,7 @@ private struct MenuTitle: View {
             Text(text).font(.system(size: 14, weight: .semibold))
             Spacer(minLength: 0)
         }
-        .foregroundStyle(.white.opacity(back == nil ? 0.5 : 0.85))
+        .foregroundStyle(.white.opacity(back == nil ? 0.65 : 0.9))
         .padding(.horizontal, 20).frame(height: 36).contentShape(Rectangle())
         .onTapGesture { if let back { Haptics.tick(); back() } }
         .accessibilityAddTraits(back == nil ? .isHeader : .isButton)
@@ -1123,26 +1127,14 @@ private struct SoundMenu: View {
     }
 }
 
-/// How it plays, one line for each thing: what it is, and how it stands now.
+/// Only what has no key of its own on the page.
 private struct MoreMenu: View {
-    enum Page { case main, speed, rule, sleep, facts }
+    enum Page { case main, speed, facts }
     @ObservedObject var model: PlayerModel
-    @ObservedObject private var rules = RuleBook.shared
     @AppStorage("autoNext") private var next = true
     @State private var page = Page.main
     private static let speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
     private func name(_ v: Double) -> String { "\u{2066}×" + v.formatted(.number.precision(.fractionLength(1...2)).locale(Locale(identifier: "en_US"))) + "\u{2069}" }
-    private func short(_ r: SourceRule) -> String {
-        switch r { case .auto: return "אוטומטי"; case .collector: return "AIOStreams"; case .telegram: return "StreamGram"; case .dub: return "דיבוב עברי" }
-    }
-    private var ending: String { model.isTV ? "בסוף הפרק" : "בסוף הסרט" }
-    private func sleep(_ now: Date) -> String {
-        switch model.sleep {
-        case .off: return "כבוי"
-        case .ending: return ending
-        case .minutes: return "עוד \(max(1, Int(((model.sleepAt ?? now).timeIntervalSince(now) / 60).rounded(.up)))) דק׳"
-        }
-    }
 
     var body: some View {
         MenuBox(deep: true) {
@@ -1150,27 +1142,16 @@ private struct MoreMenu: View {
             case .main:
                 MenuTitle(text: "הגדרות הניגון")
                 SettingRow(icon: "gauge.with.dots.needle.67percent", name: "מהירות ניגון", value: name(model.rate)) { page = .speed }
-                SettingRow(icon: "aspectratio", name: "התאמת תצוגה", value: model.filled ? "מילוי המסך" : "תמונה מלאה", opens: false) { model.filled.toggle() }
-                SettingRow(icon: "square.stack.3d.up", name: "מקור מועדף", value: short(rules[model.match])) { page = .rule }
                 if model.isTV { SettingRow(icon: "forward.end", name: "מעבר לפרק הבא", value: next ? "אוטומטי" : "כבוי", opens: false) { next.toggle() } }
-                TimelineView(.periodic(from: .now, by: 20)) { c in SettingRow(icon: "moon.zzz", name: "טיימר שינה", value: sleep(c.date)) { page = .sleep } }
                 SettingRow(icon: "info.circle", name: "מידע טכני", value: "") { page = .facts }
             case .speed:
                 MenuTitle(text: "מהירות ניגון") { page = .main }
                 ForEach(Self.speeds, id: \.self) { v in MenuRow(name: name(v), more: v == 1 ? "רגילה" : nil, on: model.rate == v) { model.rate = v } }
-            case .rule:
-                MenuTitle(text: "מקור מועדף, מהפעם הבאה") { page = .main }
-                ForEach(SourceRule.allCases, id: \.self) { r in MenuRow(name: r.name, on: rules[model.match] == r) { rules[model.match] = r } }
-            case .sleep:
-                MenuTitle(text: "טיימר שינה") { page = .main }
-                MenuRow(name: "כבוי", on: model.sleep == .off) { model.fallAsleep(.off); page = .main }
-                ForEach([15, 30, 45, 60, 90], id: \.self) { m in MenuRow(name: "\(m) דקות", on: model.sleep == .minutes(m)) { model.fallAsleep(.minutes(m)); page = .main } }
-                MenuRow(name: ending, on: model.sleep == .ending) { model.fallAsleep(.ending); page = .main }
             case .facts:
                 MenuTitle(text: "מידע טכני") { page = .main }
                 ForEach(facts, id: \.0) { f in
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(f.0).font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
+                        Text(f.0).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
                         Spacer(minLength: 8)
                         Text(f.1).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).multilineTextAlignment(.trailing).lineLimit(3).environment(\.layoutDirection, .leftToRight)
                     }
@@ -1181,10 +1162,12 @@ private struct MoreMenu: View {
         .animation(.easeOut(duration: 0.18), value: page)
     }
 
+    /// Here everything is said, also what the signs on the page leave out.
     private var facts: [(String, String)] {
         guard let s = model.source else { return [] }
         let f = s.facts, rate = s.bytes.flatMap { b in model.length > 60 ? Double(b) * 8 / model.length / 1_000_000 : nil }
-        let all: [(String, String?)] = [("תוסף", s.addon), ("רזולוציה", f.lines == 0 ? nil : f.lines == 2160 ? "4K (2160p)" : "\(f.lines)p"), ("טווח צבע", f.hdr), ("קידוד", f.codec), ("שמע", f.sound), ("גודל", s.sizeText),
+        let all: [(String, String?)] = [("תוסף", s.addon), ("רזולוציה", f.lines == 0 ? nil : f.lines == 2160 ? "4K (2160p)" : "\(f.lines)p"), ("קידוד", f.codec),
+            ("פורמטים", f.every.isEmpty ? [f.hdr, f.sound].compactMap { $0 }.joined(separator: ", ") : f.every.joined(separator: ", ")), ("גודל", s.sizeText),
             ("קצב ממוצע", rate.map { String(format: "%.1f Mbps", $0) }), ("כתוביות", model.picked.map { $0.addon }), ("קובץ", s.filename ?? s.title.replacingOccurrences(of: "\n", with: " "))]
         return all.compactMap { p in p.1.flatMap { $0.isEmpty ? nil : (p.0, $0) } }
     }
@@ -1201,8 +1184,8 @@ private struct SettingRow: View {
                 Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(width: 24).foregroundStyle(.white.opacity(0.9))
                 Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 10)
-                Text(value).font(.system(size: 14)).foregroundStyle(.white.opacity(0.58)).lineLimit(1).minimumScaleFactor(0.8)
-                Image(systemName: "chevron.forward").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.45)).opacity(opens ? 1 : 0).frame(width: 10)
+                Text(value).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).minimumScaleFactor(0.8)
+                Image(systemName: "chevron.forward").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.65)).opacity(opens ? 1 : 0).frame(width: 10)
             }
             .foregroundStyle(.white)
             .padding(.leading, 18).padding(.trailing, 16).frame(height: 42).contentShape(Rectangle())
@@ -1393,7 +1376,9 @@ private struct WordsMenu: View {
 
     @ViewBuilder private var look: some View {
         MenuTitle(text: "סגנון") { open(.main) }
-        VStack(spacing: 7) { StyleBars(style: $model.style) }.padding(.horizontal, 12)
+        Chips(names: SubtitleStyle.faces.map(\.name), on: SubtitleStyle.faces.firstIndex { $0.id == model.style.letters } ?? 0) { model.style.face = SubtitleStyle.faces[$0].id }
+        Chips(names: Array(SubtitleStyle.weights.prefix(model.style.letters == "arial" ? 2 : 3)), on: model.style.strength) { model.style.weight = $0 }
+        VStack(spacing: 7) { StyleBars(style: $model.style) }.padding(.horizontal, 12).padding(.top, 5)
         HStack(spacing: 12) {
             ForEach(SubtitleStyle.colors.indices, id: \.self) { i in
                 Button { Haptics.tick(); model.style.color = i } label: {
@@ -1404,14 +1389,28 @@ private struct WordsMenu: View {
                 .accessibilityLabel(SubtitleStyle.colors[i].name)
             }
             Spacer()
-            Button { Haptics.tick(); model.style.bold = !(model.style.bold == true) } label: {
-                Text("עבה").font(.system(size: 14, weight: .heavy)).foregroundStyle(model.style.bold == true ? .black : .white).padding(.horizontal, 14).frame(height: 32)
-                    .background(Capsule().fill(.white.opacity(model.style.bold == true ? 1 : 0.14)))
-            }
-            .buttonStyle(TileStyle())
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         MenuRow(name: "חזרה לסגנון הרגיל") { model.style = SubtitleStyle() }
+    }
+}
+
+/// One of a few, all in one row.
+private struct Chips: View {
+    let names: [String], on: Int
+    let pick: (Int) -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(names.enumerated()), id: \.offset) { i, n in
+                Button { Haptics.tick(); pick(i) } label: {
+                    Text(n).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(i == on ? .black : .white)
+                        .frame(maxWidth: .infinity).frame(height: 32).background(Capsule().fill(.white.opacity(i == on ? 1 : 0.14)))
+                }
+                .buttonStyle(TileStyle())
+                .accessibilityAddTraits(i == on ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 3)
     }
 }
 
@@ -1454,6 +1453,7 @@ private struct SourcesPanel: View {
     @State private var lines = 0                // 0: all
     @State private var addon = ""
     @State private var loaded = ""              // as it was when the list opened
+    @ObservedObject private var rules = RuleBook.shared
 
     private var addons: [String] { model.sources.map(\.addon).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
     private var shown: [Source] { model.sources.filter { (lines == 0 || $0.facts.lines == lines) && (addon.isEmpty || $0.addon == addon) } }
@@ -1481,6 +1481,7 @@ private struct SourcesPanel: View {
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+                Picker("מקור מועדף", selection: Binding(get: { rules[model.match] }, set: { rules[model.match] = $0 })) { ForEach(SourceRule.allCases, id: \.self) { Text($0.name).tag($0) } }
                 if model.sources.isEmpty {
                     HStack { Text(model.pending > 0 ? "מחפש מקורות…" : "אין מקורות"); Spacer(); if model.pending > 0 { ProgressView() } }.foregroundStyle(Color.secondary)
                 }
@@ -1590,7 +1591,7 @@ private struct StyleBars: View {
     var body: some View {
         FillBar("גודל", $style.size, 0.6...2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
         FillBar("בהירות", Binding(get: { style.light ?? 1 }, set: { style.light = $0 }), 0.3...1, 0.05) { "\(Int(($0 * 100).rounded()))%" }
-        FillBar("היסט אנכי", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
+        FillBar("מיקום", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("קו מתאר", Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), 0...2, 0.1) { $0 < 0.05 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("רקע", $style.back, 0...0.9, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
@@ -1610,7 +1611,10 @@ struct StyleSection: View {
             StyleBars(style: $style)
             .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
             .listRowSeparator(.hidden)
-            Toggle("אותיות עבות", isOn: Binding(get: { style.bold == true }, set: { style.bold = $0 }))
+            Picker("גופן", selection: Binding(get: { style.letters }, set: { style.face = $0 })) { ForEach(SubtitleStyle.faces, id: \.id) { Text($0.name).tag($0.id) } }
+            Picker("עובי", selection: Binding(get: { style.strength }, set: { style.weight = $0 })) {
+                ForEach(0..<(style.letters == "arial" ? 2 : 3), id: \.self) { Text(SubtitleStyle.weights[$0]).tag($0) }
+            }
             Picker("צבע", selection: $style.color) {
                 ForEach(SubtitleStyle.colors.indices, id: \.self) { Text(SubtitleStyle.colors[$0].name).tag($0) }
             }

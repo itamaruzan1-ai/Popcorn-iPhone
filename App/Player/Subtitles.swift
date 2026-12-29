@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreText
 
 /// A subtitle file that an add-on offers.
 struct OuterSubtitle: Identifiable, Hashable {
@@ -252,7 +253,32 @@ struct SubtitleStyle: Codable, Equatable {
     var bold: Bool?
     var light: Double?          // 0.3 ... 1: in a dark room, and over HDR, white is too much
     var outline: Double?        // 0 ... 2, how strong the dark edge is
+    var face: String?           // of faces
+    var weight: Int?            // 0 plain, 1 bold, 2 heavy
     static let usualPip = 1.3
+
+    static let faces: [(id: String, name: String)] = [("arial", "Arial"), ("apple", "Apple"), ("heebo", "Heebo"), ("rubik", "Rubik")]
+    static let weights = ["רגיל", "מודגש", "עבה"]
+    var letters: String { face ?? "arial" }
+    /// Arial has only two.
+    var strength: Int { min(weight ?? (bold == true ? 2 : 1), letters == "arial" ? 1 : 2) }
+    private static let ours: Void = {
+        for u in Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? [] { CTFontManagerRegisterFontsForURL(u as CFURL, .process, nil) }
+    }()
+    func font(_ points: Double) -> UIFont {
+        _ = Self.ours
+        let system = UIFont.systemFont(ofSize: points, weight: [.semibold, .bold, .heavy][strength])
+        switch letters {
+        case "arial":
+            // The Hebrew letters of Arial are a file of their own on the phone.
+            let d = UIFontDescriptor(fontAttributes: [.name: strength == 0 ? "ArialMT" : "Arial-BoldMT",
+                                                      .cascadeList: [UIFontDescriptor(fontAttributes: [.name: strength == 0 ? "ArialHebrew" : "ArialHebrew-Bold"])]])
+            return UIFont(descriptor: d, size: points)
+        case "heebo": return UIFont(name: ["Heebo-Regular", "Heebo-Bold", "Heebo-Black"][strength], size: points) ?? system
+        case "rubik": return UIFont(name: ["Rubik-Regular", "Rubik-Bold", "Rubik-Black"][strength], size: points) ?? system
+        default: return strength == 0 ? UIFont.systemFont(ofSize: points, weight: .medium) : system
+        }
+    }
     /// The color as it is shown, with its brightness.
     var tone: (hex: String, color: Color) {
         let c = Self.colors[min(max(0, color), Self.colors.count - 1)], k = light ?? 1, n = Int(c.hex.dropFirst(), radix: 16) ?? 0xFFFFFF
@@ -272,23 +298,25 @@ struct SubtitleText: View {
     let text: String
     let style: SubtitleStyle
     let screen: CGSize
+    var tight = false           // beside a menu: rather smaller than on more lines
     private var edge: Double { style.outline ?? 1 }
 
     var body: some View {
         if !text.isEmpty {
             // A line with Hebrew in it runs from right to left, also when it opens with a name in English.
             Text(text.split(separator: "\n").map { (SubtitleFile.rightToLeft(String($0)) ? "\u{2067}" : "\u{2068}") + $0 + "\u{2069}" }.joined(separator: "\n"))
-                .font(.system(size: max(15, min(screen.width, screen.height) * (Pad.on ? 0.042 : 0.056)) * style.size, weight: style.bold == true ? .heavy : .semibold))
+                .font(Font(style.font(max(16, min(screen.width, screen.height) * (Pad.on ? 0.046 : 0.0616)) * style.size) as CTFont))
                 .foregroundStyle(style.tone.color)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
+                .lineLimit(tight ? max(1, text.split(separator: "\n").count) : nil).minimumScaleFactor(tight ? 0.5 : 1)
                 // A thin edge that is read on snow too, and a soft shade around it.
                 .shadow(color: .black.opacity(min(1, 0.9 * edge)), radius: 0.8 * edge).shadow(color: .black.opacity(min(1, 0.6 * edge)), radius: 1.2 * edge).shadow(color: .black.opacity(0.4 * min(1, edge)), radius: 5 * edge, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))
                 .environment(\.layoutDirection, SubtitleFile.rightToLeft(text) ? .rightToLeft : .leftToRight)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, tight ? 4 : 24)
                 .allowsHitTesting(false)
         }
     }
