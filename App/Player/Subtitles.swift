@@ -143,6 +143,11 @@ enum SubtitleFile {
         }
     }
 
+    /// Words that come one by one from inside the video, with no file to learn from.
+    static func spoken(_ s: String) -> String {
+        plain(Cue(from: 0, to: 1, text: clean(s))).text.split(separator: "\n").map { straight(String($0)) }.joined(separator: "\n")
+    }
+
     private static func dots(_ s: String) -> Bool { s == "\u{2026}" || (s.count > 1 && s.allSatisfy { $0 == "." }) }
 
     /// "- ?מה קורה..." → a dash, "?", the words, "..."

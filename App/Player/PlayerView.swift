@@ -615,13 +615,18 @@ private struct Words: View {
     let screen: CGSize
     let lifted: Bool            // above the keys while they are shown
     let strip: Bool             // above the episodes
+    /// On a phone that stands the film is a band in the middle, and the words belong right under it, not far below.
+    private var base: Double {
+        let tall = screen.height > screen.width * 1.3
+        return tall ? max(0, (screen.height - screen.width * 9 / 16) / 2 - 96 + screen.height * (style.height - 0.06)) : screen.height * style.height
+    }
     var body: some View {
         VStack {
             Spacer()
             SubtitleText(text: clock.words, style: style, screen: screen)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, max(screen.height * style.height, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
+        .padding(.bottom, max(base, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
         .animation(.easeOut(duration: 0.2), value: lifted)
         .animation(.easeOut(duration: 0.3), value: strip)
         .allowsHitTesting(false)

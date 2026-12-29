@@ -23,6 +23,7 @@ enum EngineEvent: Sendable {
     case paused(Bool)
     case tracks([Track])
     case ended
+    case said(String)               // the words of the track inside the video, right now; the page shows them like any others
     case line(Double)                   // a line inside the video began, in the track that only keeps the time
     case floating(Bool)
     case note(String)
@@ -223,7 +224,7 @@ private final class MPVCore: @unchecked Sendable {
         }
         mpv = m
         for (n, f) in [("time-pos", MPV_FORMAT_DOUBLE), ("duration", MPV_FORMAT_DOUBLE), ("demuxer-cache-time", MPV_FORMAT_DOUBLE), ("pause", MPV_FORMAT_FLAG),
-                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE), ("secondary-sub-start", MPV_FORMAT_DOUBLE), ("cache-speed", MPV_FORMAT_DOUBLE), ("cache-buffering-state", MPV_FORMAT_DOUBLE)] {
+                       ("paused-for-cache", MPV_FORMAT_FLAG), ("seeking", MPV_FORMAT_FLAG), ("eof-reached", MPV_FORMAT_FLAG), ("track-list", MPV_FORMAT_NONE), ("secondary-sub-start", MPV_FORMAT_DOUBLE), ("sub-text", MPV_FORMAT_NONE), ("cache-speed", MPV_FORMAT_DOUBLE), ("cache-buffering-state", MPV_FORMAT_DOUBLE)] {
             mpv_observe_property(m, 0, n, f)
         }
         mpv_set_wakeup_callback(m, { ctx in
@@ -283,6 +284,7 @@ private final class MPVCore: @unchecked Sendable {
                 mend()
                 tell(.ready(length: Double(text(m, "duration") ?? "") ?? 0))
                 tell(.tracks(tracks(m)))
+                chosen(m)
             case MPV_EVENT_END_FILE:
                 guard let end = e.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee else { break }
                 if end.reason == MPV_END_FILE_REASON_ERROR { tell(.failed(String(cString: mpv_error_string(end.error)))) }
@@ -297,6 +299,25 @@ private final class MPVCore: @unchecked Sendable {
             }
         }
     }
+
+    /// mpv measures its words by the height of the screen, so on a phone that stands they were huge, and it doesn't put right the marks that many Hebrew
+    /// files have on the wrong side. So it only reads them, and the page shows them. Pictures of words, and drawn ones of another language, stay with mpv.
+    private func chosen(_ m: OpaquePointer) {
+        let codec = text(m, "current-tracks/sub/codec"), here = codec != nil
+        let pictures = ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "arib_caption"].contains(codec ?? "")
+        let drawn = ["ass", "ssa"].contains(codec ?? "") && !["he", "ar"].contains(Language.code(text(m, "current-tracks/sub/lang") ?? ""))
+        let now = here && !pictures && !drawn
+        guard now != written || pictures != painted else { return }
+        written = now
+        painted = pictures
+        mpv_set_property_string(m, "sub-visibility", now ? "no" : "yes")
+        tell(.said(now ? text(m, "sub-text") ?? "" : ""))
+        scale(m)
+    }
+    private var written = false, painted = false, size = 1.0, narrow = 1.0
+    private func scale(_ m: OpaquePointer) { mpv_set_property_string(m, "sub-scale", String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), size * (painted || apart ? 1 : narrow))) }
+    /// `narrow`: the width beside the height, where the screen stands.
+    func scale(_ s: Double, narrow n: Double) { queue.async { self.size = s; self.narrow = min(1, n); if let m = self.mpv { self.scale(m) } } }
 
     private func changed(_ m: OpaquePointer, _ name: String, _ p: mpv_event_property) {
         let number = p.format == MPV_FORMAT_DOUBLE ? p.data?.assumingMemoryBound(to: Double.self).pointee : nil
@@ -315,7 +336,8 @@ private final class MPVCore: @unchecked Sendable {
             if let flag { tell(.waiting(flag)) }
             if flag == true, name == "paused-for-cache" { tell(.slow(Double(text(m, "cache-speed") ?? "") ?? 0)) }
         case "eof-reached": if flag == true { tell(.ended) }
-        case "track-list": if loaded { tell(.tracks(tracks(m))) }
+        case "track-list": if loaded { tell(.tracks(tracks(m))); chosen(m) }
+        case "sub-text": if written { tell(.said(text(m, "sub-text") ?? "")) }
         default: break
         }
     }
@@ -476,7 +498,7 @@ final class MPVEngine: PlayerEngine {
 
     init() {
         core = MPVCore(surface.video, floater.press) { [weak self] e in Task { @MainActor in self?.heard(e) } }
-        surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)) }
+        surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)); self?.look() }
         surface.over = floater.layer
         surface.layer.addSublayer(floater.layer)
         floater.state = { [weak self] in self?.now ?? (0, 0, true) }
@@ -613,7 +635,8 @@ final class MPVEngine: PlayerEngine {
     }
     private func look() {
         let s = style, small = floater.on || floater.ready
-        core?.set("sub-scale", String(format: "%.2f", small ? s.pip ?? SubtitleStyle.usualPip : s.size))
+        let room = surface.bounds.size
+        core?.scale(small ? s.pip ?? SubtitleStyle.usualPip : s.size, narrow: room.height > 1 ? room.width / room.height : 1)
         core?.set("sub-color", small && bright ? "#999999" : s.tone.hex)
         core?.set("sub-pos", "\(Int(100 - s.height * 100))")
         core?.set("sub-bold", s.bold == true ? "yes" : "no")

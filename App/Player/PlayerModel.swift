@@ -594,6 +594,7 @@ final class PlayerModel: ObservableObject {
         stage = .starting
         waiting = true
         tracks = []
+        inside = ""
         goal = nil
         clock.time = at
         clock.buffered = 0
@@ -752,12 +753,22 @@ final class PlayerModel: ObservableObject {
             tracks = l
             if new { choose(); listen() }
             hearOriginal()
+        case .said(let s):
+            inside = SubtitleFile.spoken(s)
+            if picked == nil { tellInside() }
         case .line(let t): heardLine(t)
         case .floating(let on): floating = on; settle()
         case .note(let s): say(s)
         case .ended: finished()
         case .failed: doubt(dead: true)
         }
+    }
+
+    private var inside = ""
+    private func tellInside() {
+        guard clock.words != inside else { return }
+        clock.words = inside
+        (engine as? MPVEngine)?.words(inside)
     }
 
     private func moved(_ t: Double) {
@@ -928,7 +939,7 @@ final class PlayerModel: ObservableObject {
         (engine as? MPVEngine)?.words("")
         (engine as? AppleEngine)?.alone(s == nil)
         listen()
-        guard let s else { return }
+        guard let s else { return tellInside() }
         Task {
             let r = await SubtitleFile.load(s.url)
             guard picked == s else { return }
