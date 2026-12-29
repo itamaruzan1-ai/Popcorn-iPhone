@@ -1026,15 +1026,18 @@ final class PlayerModel: ObservableObject {
     /// Those of one language that weren't found to be broken, the ones made for this very file first.
     private func ranked(_ language: String) -> [OuterSubtitle] {
         let video = source.map { $0.filename ?? $0.title }
-        return outer.enumerated().filter { $0.element.language == language && broken[$0.element.id] == nil }
-            .map { (s: $0.element, worth: Fitting.alike($0.element.release, video) - Double($0.offset) * 0.15) }.sorted { $0.worth > $1.worth }.map(\.s)
+        var all: [(s: OuterSubtitle, worth: Double)] = []
+        for (i, s) in outer.enumerated() where s.language == language && broken[s.id] == nil {
+            all.append((s, WordsFit.alike(s.release, video) - Double(i) * 0.15))
+        }
+        return all.sorted { $0.worth > $1.worth }.map(\.s)
     }
     /// Reads it, once, and looks whether it is really what it says. A message in place of the words is never shown.
     private func read(_ s: OuterSubtitle) async -> [Cue]? {
         if let f = files[s.id] { return f }
         let r = await SubtitleFile.load(s.url)
         guard !Task.isCancelled else { return nil }
-        if r.trouble == nil, Fitting.judge(r.cues, language: s.language, length: fullLength) != nil {
+        if r.trouble == nil, WordsFit.judge(r.cues, language: s.language, length: fullLength) != nil {
             files[s.id] = r.cues
             return r.cues
         }
@@ -1056,7 +1059,7 @@ final class PlayerModel: ObservableObject {
                     for await (i, c) in group {
                         if i < 0 { break }              // long enough
                         guard let c else { continue }
-                        let s = some[i], worth = Fitting.alike(s.release, video) - Double(i) * 0.15 + (Fitting.judge(c, language: language, length: fullLength) ?? -20)
+                        let s = some[i], worth = WordsFit.alike(s.release, video) - Double(i) * 0.15 + (WordsFit.judge(c, language: language, length: fullLength) ?? -20)
                         if worth > best?.worth ?? -.infinity { best = (s, worth) }
                         if !waits {
                             waits = true

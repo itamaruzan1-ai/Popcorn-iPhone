@@ -2,7 +2,7 @@ import Foundation
 
 /// Which file of words belongs to this very video. Sites send a message in place of the file when something went wrong there, and the same film
 /// comes in many versions, each with other times.
-enum Fitting {
+enum WordsFit {
     /// nil: not the words of any film. Otherwise the more the better. `length` 0: not known yet.
     static func judge(_ cues: [Cue], language: String, length: Double) -> Double? {
         guard let end = cues.last?.to else { return nil }

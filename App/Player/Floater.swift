@@ -452,12 +452,12 @@ final class FramePress: @unchecked Sendable {
     private func picture() -> CGImage? {
         let key = "\(size)|\(style.letters)\(style.strength)|\(words)"
         if let d = drawn, d.key == key { return d.image }
-        let points = Double(min(shape.height, shape.width * 9 / 16)) * 0.072 * size, style = NSMutableParagraphStyle()
-        style.alignment = .center
-        style.baseWritingDirection = SubtitleFile.rightToLeft(words) ? .rightToLeft : .leftToRight
+        let points = Double(min(shape.height, shape.width * 9 / 16)) * 0.072 * size, line = NSMutableParagraphStyle()
+        line.alignment = .center
+        line.baseWritingDirection = SubtitleFile.rightToLeft(words) ? .rightToLeft : .leftToRight
         // White on the scale of a film with a wide range would be as bright as the sun.
         let white = UIColor(white: shape.pq ? 0.6 : shape.hlg ? 0.75 : 1, alpha: 1)
-        let looks: [NSAttributedString.Key: Any] = [.font: style.font(points), .foregroundColor: white, .paragraphStyle: style]
+        let looks: [NSAttributedString.Key: Any] = [.font: style.font(points), .foregroundColor: white, .paragraphStyle: line]
         let edge = looks.merging([.strokeColor: UIColor.black, .strokeWidth: 16.0, .foregroundColor: UIColor.black]) { $1 }
         let room = CGSize(width: Double(shape.width) * 0.94, height: Double(shape.height) * 0.7)
         let text = NSAttributedString(string: words, attributes: looks)

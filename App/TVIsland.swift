@@ -69,7 +69,7 @@ final class TVIsland {
             s.playing = a == .play
             await put(s)
         }
-        if case .on(let n)? = await TVLink.shared.act(a.rawValue) { await show(n) }
+        if case .on(let n) = await TVLink.shared.act(a.rawValue) { await show(n) }
     }
 
     /// Asks the TV. While it still looks for the film quite often, and then only now and then.
