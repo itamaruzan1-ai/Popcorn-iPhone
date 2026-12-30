@@ -117,7 +117,7 @@ struct PlayerPage: View {
 
     @State private var fastLocked = false
     @State private var press: LongPress?        // the way down to the lock
-    struct LongPress { let at: CGPoint; var pull: CGFloat = 0; var shut = false }
+    struct LongPress { let at: CGPoint; var high: CGFloat = 0; var pull: CGFloat = 0; var shut = false }
     @State private var beside = false           // there is room for a panel next to the picture
     /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
     private var card: Panel? { beside && sheet == .sources ? sheet : nil }
@@ -147,7 +147,7 @@ struct PlayerPage: View {
                     .animation(.easeInOut(duration: 0.38), value: keysOn)
                     .allowsHitTesting(keysOn)
                     .accessibilityHidden(!keysOn)
-                if let p = press { FastTrack(press: p, rate: model.rate, need: Self.way(p.at, g.size)).transition(.opacity) }
+                if let p = press { FastTrack(press: p, rate: model.rate).transition(.opacity) }
                 if fastLocked && press == nil { lockedSpeed.transition(.scale(scale: 0.6).combined(with: .opacity)) }
                 if locked && shown { unlock.transition(.opacity) }
                 if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
@@ -386,8 +386,13 @@ struct PlayerPage: View {
         case .slide(let by):
             // Held and pulled down: it stays at double speed also without the finger. To the side: slower or faster.
             guard fast, !fastLocked else { return }
-            let pull = min(1, max(0, by.y / (press.map { Self.way($0.at, size) } ?? 120)))
-            withAnimation(.interactiveSpring(response: 0.18, dampingFraction: 0.85)) { press?.pull = pull }
+            // Only how far down it goes counts, wherever on the screen it is: from the highest place it was at, so that going up first costs nothing.
+            guard let p = press else { return }
+            let high = min(p.high, by.y), way = Self.way(p.at.y + high, size), was = p.pull
+            let pull = min(1, max(0, (by.y - high - 4) / way))
+            withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) { press?.high = high; press?.pull = pull }
+            // A small tick at every dot.
+            if pull < 1, Int(pull * 6) != Int(was * 6) { Haptics.tick() }
             if pull >= 1 {
                 model.rate = 2
                 fastLocked = true
@@ -400,7 +405,7 @@ struct PlayerPage: View {
                 }
                 return
             }
-            guard pull < 0.3, abs(by.x) > 40 else { return }
+            guard pull < 0.2, abs(by.x) > 50, abs(by.x) > abs(by.y) * 2 else { return }
             let v = min(4, max(0.5, 2 + (by.x / 45).rounded() * 0.25))
             if v != model.rate { Haptics.tick(); model.rate = v }
         case .pinch(let on):
@@ -410,8 +415,8 @@ struct PlayerPage: View {
         }
     }
 
-    /// How far down the lock is. Near the bottom of the screen the way is shorter, so a finger always gets there.
-    private static func way(_ at: CGPoint, _ size: CGSize) -> CGFloat { min(size.height > size.width ? 190 : 150, max(44, size.height - at.y - 34)) }
+    /// How far the finger goes until it locks: a short pull of the thumb, and still shorter near the bottom of the screen, so it always gets there.
+    private static func way(_ y: CGFloat, _ size: CGSize) -> CGFloat { min(78, max(28, size.height - y - 30)) }
 
     private func hop(_ sign: Double) {
         Haptics.click()
@@ -694,13 +699,12 @@ struct PlayerPage: View {
 private struct FastTrack: View {
     let press: PlayerPage.LongPress
     let rate: Double
-    let need: CGFloat           // how far the finger goes
     private let dots = 6
     var body: some View {
         GeometryReader { g in
             // Beside the finger, toward the middle, so the hand never lies on it.
             let x = min(g.size.width - 34, max(34, press.at.x + (press.at.x > g.size.width / 2 ? -58 : 58)))
-            let long = max(118, need), top = min(press.at.y + 14, g.size.height - long - 44)
+            let long: CGFloat = 126, top = min(press.at.y + 14, g.size.height - long - 44)
             ZStack {
                 Text("×\(rate.formatted())").font(.system(size: 21, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
                     .contentTransition(.numericText())
@@ -722,6 +726,15 @@ private struct FastTrack: View {
                     }
                 }
                 .opacity(press.shut ? 0 : 1)
+                // What the finger pulls, wherever the finger itself is: a drop of light with its trail, down to the lock.
+                Capsule().fill(LinearGradient(colors: [.white.opacity(0.05), .white.opacity(0.85)], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 6, height: max(6, press.pull * long))
+                    .position(x: x, y: top + press.pull * long / 2)
+                    .opacity(press.shut ? 0 : 1)
+                Circle().fill(.white).frame(width: 20, height: 20).shadow(color: .white.opacity(0.7), radius: 7)
+                    .scaleEffect(press.shut ? 0.2 : 1 + 0.15 * press.pull)
+                    .position(x: x, y: top + press.pull * long)
+                    .opacity(press.shut ? 0 : 1)
                 Image(systemName: press.shut ? "lock.fill" : "lock.open.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 44, height: 44).bubble(Circle())
