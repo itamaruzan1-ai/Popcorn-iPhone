@@ -49,6 +49,7 @@ struct GoOnLabel: View {
         }
         .lineLimit(1)
         .minimumScaleFactor(0.75)
+        .padding(.bottom, w.0 == "המשך צפייה" ? 6 : 0)          // the line of the progress is under it
         .task(id: watched.stamp) { if match.type == "series" { next = await GoOn.episode(match) } }
     }
 }
@@ -80,27 +81,35 @@ struct EpisodeProgress: View {
     }
 }
 
-/// Over the main key of a title: how far it was watched. Nothing for what wasn't begun.
+/// Inside the main key of a title, at its bottom: how far it was watched. It lies over the key and takes no room of its own.
 struct WatchBar: View {
     let match: MediaMatch
     @ObservedObject private var watched = Watched.shared
     @State private var next: Episode?
 
+    private var share: Double? {
+        guard match.type != "series" || next != nil, GoOn.left(match, next) != nil else { return nil }
+        return GoOn.spot(match, next)?.share
+    }
+
     var body: some View {
         ZStack {
-            if match.type != "series" || next != nil, GoOn.left(match, next) != nil, let s = GoOn.spot(match, next) {
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.18))
-                        Capsule().fill(.white.opacity(0.9)).frame(width: max(4, g.size.width * s.share))
+            if let share {
+                Capsule().fill(Color(white: 0.84))
+                    .overlay {
+                        GeometryReader { g in
+                            Capsule().fill(Color(white: 0.16)).frame(width: max(3, g.size.width * min(1, share)))
+                        }
                     }
-                }
-                .frame(height: 3).padding(.top, 4).padding(.bottom, 8)
-                .environment(\.layoutDirection, .leftToRight)       // as the film's own bar
-                .transition(.opacity)
-                .accessibilityLabel("נצפו \(Int(s.share * 100)) אחוז")
+                    .frame(height: 2.5)
+                    .environment(\.layoutDirection, .leftToRight)       // as the film's own bar
+                    .transition(.opacity)
+                    .accessibilityLabel("נצפו \(Int(share * 100)) אחוז")
             }
         }
+        .padding(.horizontal, 30)
+        .padding(.bottom, 6)
+        .allowsHitTesting(false)
         .task(id: watched.stamp) { if match.type == "series" { next = await GoOn.episode(match) } }
     }
 }

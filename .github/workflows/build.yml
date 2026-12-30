@@ -25,6 +25,11 @@ jobs:
           sudo xcode-select -s "$XC"
           xcodebuild -version
 
+      - name: The page is as wide as the screen
+        if: github.ref != 'refs/heads/main'
+        timeout-minutes: 4
+        run: swift tools/layout.swift
+
       - name: Generate project
         run: |
           # Homebrew compiles xcodegen for 7 minutes on Intel Macs; the project's own build is ready to run.
