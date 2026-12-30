@@ -357,7 +357,6 @@ final class TVLink: ObservableObject {
             }
         }
         if now != playing { now = playing }
-        if let n = playing, n.device.kind == .tv, !n.paused { TVIsland.shared.seen(n.match, n.episode) }
         if let name, others.contains(where: { $0.id == name }) { await catchUp() }
     }
     private static func told(_ since: Date) -> [[String: Any]] {
