@@ -279,8 +279,9 @@ final class PlayerModel: ObservableObject {
     func take(_ s: Source) {
         hand = (s.from, s.facts.dub)
         patience?.cancel()
+        // A dubbed file from the list gets the better picture too. Only who goes back from that picture to the file itself wants it as it is.
+        if mixed, mix?.voice == s { unmixed.insert(s.id) } else { unmixed.remove(s.id) }
         mix = nil
-        if s.facts.dub { unmixed.insert(s.id) }         // this very file was asked for
         play(s, chosen: true)
     }
 
