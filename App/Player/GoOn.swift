@@ -79,3 +79,105 @@ struct EpisodeProgress: View {
         }
     }
 }
+
+/// Over the main key of a title: how far it was watched. Nothing for what wasn't begun.
+struct WatchBar: View {
+    let match: MediaMatch
+    @ObservedObject private var watched = Watched.shared
+    @State private var next: Episode?
+
+    var body: some View {
+        ZStack {
+            if match.type != "series" || next != nil, GoOn.left(match, next) != nil, let s = GoOn.spot(match, next) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.18))
+                        Capsule().fill(.white.opacity(0.9)).frame(width: max(4, g.size.width * s.share))
+                    }
+                }
+                .frame(height: 3).padding(.top, 4).padding(.bottom, 8)
+                .environment(\.layoutDirection, .leftToRight)       // as the film's own bar
+                .transition(.opacity)
+                .accessibilityLabel("נצפו \(Int(s.share * 100)) אחוז")
+            }
+        }
+        .task(id: watched.stamp) { if match.type == "series" { next = await GoOn.episode(match) } }
+    }
+}
+
+/// What the add-ons have for a title: the best picture, and whether there is a Hebrew dub. Only files that were recognized as this very film or episode count.
+@MainActor
+final class Offers: ObservableObject {
+    static let shared = Offers()
+    struct Offer: Codable, Equatable {
+        var text: String?           // what the best file says of itself
+        var dub = false
+        var date = Date()
+    }
+    @Published private var known: [String: Offer] = [:]
+    private let file = URL.cachesDirectory.appendingPathComponent("offers.json")
+
+    init() { if let d = try? Data(contentsOf: file), let k = try? JSONDecoder().decode([String: Offer].self, from: d) { known = k } }
+
+    private static func key(_ m: MediaMatch, _ e: Episode?) -> String { m.id + "#" + Watched.part(e) }
+    subscript(_ m: MediaMatch, _ e: Episode?) -> Offer? { known[Self.key(m, e)] }
+
+    func note(_ m: MediaMatch, _ e: Episode?, _ sources: [Source], names: [String]) {
+        let sure = sources.filter { s in
+            !s.facts.fake && !s.facts.slow
+                && Naming.check(s.file, names: names, year: m.year.flatMap { Int($0.prefix(4)) }, season: e?.season, episode: e?.number) == .right
+        }
+        guard !sure.isEmpty else { return }
+        func worth(_ s: Source) -> (Int, Int, Int) {
+            (s.facts.lines, s.facts.hdr == "Dolby Vision" ? 3 : s.facts.hdr == "HDR10+" ? 2 : s.facts.hdr == nil ? 0 : 1, s.facts.sound == "Atmos" ? 2 : s.facts.sound == nil ? 0 : 1)
+        }
+        // One file and not a mixture: what is written here can really be played together.
+        let top = sure.max { worth($0) < worth($1) }
+        known[Self.key(m, e)] = Offer(text: top.map { [$0.title, $0.detail, $0.filename ?? ""].joined(separator: " ") }, dub: sure.contains { $0.facts.dub })
+        if known.count > 500 { for (k, _) in known.sorted(by: { $0.value.date < $1.value.date }).prefix(150) { known[k] = nil } }
+        let known = known, file = file
+        Task.detached(priority: .background) { if let d = try? JSONEncoder().encode(known) { try? d.write(to: file, options: .atomic) } }
+    }
+
+    /// Asked once a day for a title, and only when someone stays on its page. A film that is then played starts sooner: the answers are here already.
+    func look(_ m: MediaMatch, _ e: Episode?) async {
+        if let k = self[m, e], Date().timeIntervalSince(k.date) < 86400 { return }
+        guard AddonStore.shared.addons.contains(where: \.on), !NetState.shared.mobile, let id = m.tmdb else { return }
+        let kind = m.type == "series" ? "tv" : "movie"
+        guard let d = await TMDB.get("/\(kind)/\(id)?append_to_response=external_ids"), !Task.isCancelled else { return }
+        let imdb = m.imdb ?? (d["external_ids"] as? [String: Any])?["imdb_id"] as? String
+        let ids = [imdb.flatMap { $0.hasPrefix("tt") ? $0 : nil }, "tmdb:\(id)"].compactMap { $0 }.map { r in r + (e.map { ":\($0.season):\($0.number)" } ?? "") }
+        let names = [m.title] + ["title", "name", "original_title", "original_name"].compactMap { d[$0] as? String }
+        var all: [Source] = []
+        for a in AddonStore.shared.early(type: m.type, ids: ids) {
+            all += await a.value.sources
+            if Task.isCancelled { return }
+            note(m, e, all, names: names)
+        }
+    }
+}
+
+struct OfferLine: View {
+    let match: MediaMatch
+    @ObservedObject private var offers = Offers.shared
+    @State private var next: Episode?
+
+    var body: some View {
+        let o = offers[match, next]
+        HStack(spacing: 10) {
+            if let t = o?.text { Badges(facts: .init(t)) }
+            if o?.dub == true {
+                Text("דיבוב עברי").font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.9)).fixedSize()
+                    .padding(.horizontal, 6).frame(height: 17)
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 0.7))
+            }
+        }
+        .frame(height: 17, alignment: .leading)         // the place is kept: the keys under it don't move when they come
+        .animation(.easeInOut(duration: 0.35), value: o)
+        .task {
+            if match.type == "series" { next = await GoOn.episode(match) ?? Episode(season: 1, number: 1) }
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if !Task.isCancelled { await offers.look(match, next) }
+        }
+    }
+}

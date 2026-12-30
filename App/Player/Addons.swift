@@ -259,6 +259,12 @@ final class AddonStore: ObservableObject {
         }
     }
 
+    /// The same, for whoever wants to read the answers. They stay for the player.
+    func early(type: String, ids: [String]) -> [Task<Answer, Never>] {
+        warm(type: type, ids: ids)
+        return addons.filter(\.on).compactMap { a in a.pick("stream", type: type, from: ids).flatMap { ahead[a.id + "|" + $0]?.answer } }
+    }
+
     nonisolated private static func ask(_ a: Addon, _ type: String, _ id: String) async -> Answer {
         guard let url = address(a, ["stream", type, id]), let j = await json(url, wait: 45) else {
             return Answer(addon: a, sources: [], torrents: 0, failed: true)

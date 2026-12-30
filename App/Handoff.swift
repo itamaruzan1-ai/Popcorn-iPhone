@@ -116,9 +116,17 @@ struct MoreKey: View {
     let match: MediaMatch
     let size: CGFloat
     @ObservedObject private var rules = RuleBook.shared
+    @ObservedObject private var watched = Watched.shared
+
+    /// What stopped in the middle, the film or the last episode, can also begin again.
+    private var last: Episode? { match.type == "series" ? match.tmdb.flatMap { Episodes.last(show: $0) } : nil }
+    private var begun: Bool { (match.type != "series" || last != nil) && watched.spot(match, last) > 0 }
 
     var body: some View {
         Menu {
+            if begun {
+                Button { PlayerCenter.shared.play(match, episode: last, at: 0) } label: { Label("התחל מהתחלה", systemImage: "arrow.counterclockwise") }
+            }
             Button { PlayerCenter.shared.play(match, choose: true) } label: { Label("בחירת מקור", systemImage: "list.bullet.rectangle") }
             Picker(selection: Binding(get: { rules[match] }, set: { rules[match] = $0 })) {
                 ForEach(SourceRule.allCases, id: \.self) { Text($0.name).tag($0) }

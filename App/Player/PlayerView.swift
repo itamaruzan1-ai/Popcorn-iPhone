@@ -10,13 +10,13 @@ final class PlayerCenter: ObservableObject {
     @Published var noAddons: MediaMatch?
     weak var model: PlayerModel?                // what plays now
 
-    func play(_ m: MediaMatch, episode: Episode? = nil, choose: Bool = false) {
+    func play(_ m: MediaMatch, episode: Episode? = nil, choose: Bool = false, at: Double? = nil) {
         Haptics.click()
         guard AddonStore.shared.addons.contains(where: \.on) else {
             noAddons = m
             return
         }
-        request = PlayRequest(match: m, episode: episode, choose: choose)
+        request = PlayRequest(match: m, episode: episode, choose: choose, at: at)
     }
     /// What played on another device goes on here.
     func go(_ r: PlayRequest) {
@@ -1220,7 +1220,7 @@ private struct SoundMenu: View {
 }
 
 /// What the picture and the sound are, in small white frames. As many as there is room for, the most important first.
-private struct Badges: View {
+struct Badges: View {
     let facts: Source.Facts
     private var all: [String] {
         [facts.lines == 0 ? nil : facts.lines == 2160 ? "4K" : "\(facts.lines)p", facts.enhanced ? "IMAX Enhanced" : facts.imax ? "IMAX" : nil, facts.hdr, facts.sound].compactMap { $0 }

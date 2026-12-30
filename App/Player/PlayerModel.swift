@@ -231,6 +231,7 @@ final class PlayerModel: ObservableObject {
                 if stage != .looking { steps.forEach(check) }       // the film is on its way: now there is time to put the list in order
             }
             guard !Task.isCancelled else { return }
+            Offers.shared.note(match, episode, sources, names: names)
             guard stage == .looking else { return pending = 0 }
             pending = 0
             unanswered = []
