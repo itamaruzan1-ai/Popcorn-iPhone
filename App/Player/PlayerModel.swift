@@ -1403,6 +1403,8 @@ final class PlayerModel: ObservableObject {
         var i: [String: Any] = [MPMediaItemPropertyTitle: title, MPNowPlayingInfoPropertyElapsedPlaybackTime: clock.time, MPMediaItemPropertyPlaybackDuration: length,
                                 MPNowPlayingInfoPropertyPlaybackRate: paused ? 0 : rate]
         if let s = subtitle { i[MPMediaItemPropertyArtist] = s }
+        // The poster of the page is mostly here already, in one size or another. Then it is there from the first moment.
+        if art == nil, let p = [500, 780, 342].lazy.compactMap({ Pictures.shared.ready(Poster.sized(self.match.poster, $0)) }).first { art = Self.artwork(p) }
         if let art { i[MPMediaItemPropertyArtwork] = art } else if let u = match.poster {
             Task {
                 guard art == nil, let p = await Pictures.shared.load(u) else { return }
