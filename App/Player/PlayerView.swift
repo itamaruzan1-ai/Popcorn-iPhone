@@ -135,7 +135,7 @@ struct PlayerPage: View {
                 VolumeKnob().frame(width: 100, height: 30).clipped().allowsHitTesting(false)       // under the picture, where nobody sees it
                 Color.black
                 if let e = model.engine { EngineSurface(engine: e) }
-                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes, tight: menu != nil, over: menu != nil && !beside)
+                if !model.floating && !model.standing { Words(clock: model.clock, style: model.style, screen: g.size, lifted: keysOn && model.stage == .on, strip: sheet == .episodes, tight: menu != nil, over: menu != nil && !beside, sample: model.styling)
                         .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? menuRoom(290) : 0)
                         .animation(.easeInOut(duration: 0.32), value: menu) }
                 FingerPad(tell: finger).accessibilityHidden(true)
@@ -143,7 +143,8 @@ struct PlayerPage: View {
                 feedback
                 // Always there, and only fades: what is taken off the page goes at once, and that hurts the eyes.
                 keys(g.size, Self.edges)
-                    .opacity(keysOn ? 1 : 0)
+                    .environment(\.keysOn, keysOn)
+                    .modifier(FadeOut(on: keysOn))
                     .animation(.easeInOut(duration: 0.38), value: keysOn)
                     .allowsHitTesting(keysOn)
                     .accessibilityHidden(!keysOn)
@@ -539,7 +540,7 @@ struct PlayerPage: View {
         return ZStack {
             LinearGradient(stops: [.init(color: .black.opacity(0.65), location: 0), .init(color: .black.opacity(0.22), location: 0.17), .init(color: .clear, location: 0.36), .init(color: .clear, location: 0.58),
                                    .init(color: .black.opacity(0.3), location: 0.78), .init(color: .black.opacity(0.72), location: 1)], startPoint: .top, endPoint: .bottom)
-                .allowsHitTesting(false)
+                .allowsHitTesting(false).fades()
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     key("xmark", "סגירה") { leave() }
@@ -554,9 +555,9 @@ struct PlayerPage: View {
                         .animation(.easeInOut(duration: 0.4), value: model.stage == .on ? model.source?.id : nil)
                     }
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.5), radius: 4)
+                    .shadow(color: .black.opacity(0.5), radius: 4).fades()
                     Spacer(minLength: 8)
-                    if wide { Ending(clock: model.clock, length: model.stage == .on ? model.length : 0, rate: model.rate).padding(.trailing, 6) }
+                    if wide { Ending(clock: model.clock, length: model.stage == .on ? model.length : 0, rate: model.rate).padding(.trailing, 6).fades() }
                     if model.stage == .on {
                         HStack(spacing: 0) {
                             bare("airplayvideo", "העברה למכשיר אחר") { sheet = .devices }
@@ -571,7 +572,7 @@ struct PlayerPage: View {
                 if model.stage == .on {
                     VStack(spacing: wide ? 6 : 14) {
                         SeekBar(clock: model.clock, glimpse: model.glimpse, length: model.length, short: model.health == 0, seek: { model.seek($0) }, peek: { model.peek($0) }, touched: { hiding?.cancel() }, left: rest)
-                            .opacity(wide && menu != nil && menu != .devices ? 0 : 1).animation(.easeOut(duration: 0.2), value: menu)       // not behind a menu
+                            .opacity(wide && menu != nil && menu != .devices ? 0 : 1).animation(.easeOut(duration: 0.2), value: menu).fades()       // not behind a menu
                         if wide {
                             ZStack {
                                 HStack(spacing: 10) { lists; Spacer(); tracks }
@@ -598,7 +599,7 @@ struct PlayerPage: View {
                     if !Pad.on { faint("rotate.right", "סיבוב המסך") { turnTo(!wide) } }
                 }
                 .padding(.horizontal, side)
-                .opacity(menu == nil ? 1 : 0)           // nothing peeps out from behind a menu
+                .environment(\.keysOn, keysOn && menu == nil)           // nothing peeps out from behind a menu
                 .allowsHitTesting(menu == nil)
                 .animation(.easeOut(duration: 0.2), value: menu)
             }
@@ -651,7 +652,7 @@ struct PlayerPage: View {
     /// Beside the picture and not under it: smaller and clearer than the rest, but as easy to hit.
     private func faint(_ symbol: String, _ name: String, _ action: @escaping () -> Void) -> some View {
         Image(systemName: symbol).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white.opacity(0.8)).frame(width: 36, height: 36)
-            .background(Circle().fill(Color(white: 0.1).opacity(0.36))).overlay(Circle().strokeBorder(.white.opacity(0.14), lineWidth: 0.7).allowsHitTesting(false))
+            .plateKey(Circle())
             .frame(width: 48, height: 48).contentShape(Rectangle())
             .press(name) { rest(); action() }
     }
@@ -756,6 +757,7 @@ private struct Words: View {
     let strip: Bool             // above the episodes
     var tight = false
     let over: Bool              // a menu is open below: onto the film itself
+    var sample = false          // how they look is being chosen: there is always something to see
     /// On a phone that stands the film is a band in the middle, and the words belong right under it, not far below.
     private var base: Double {
         let tall = screen.height > screen.width * 1.3
@@ -764,7 +766,7 @@ private struct Words: View {
     var body: some View {
         VStack {
             Spacer()
-            SubtitleText(text: clock.words, style: style, screen: screen, tight: tight)
+            SubtitleText(text: clock.words.isEmpty && sample ? "ככה ייראו הכתוביות" : clock.words, style: style, screen: screen, tight: tight)
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, over ? (screen.height - screen.width * 9 / 16) / 2 + 10 : max(base, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
@@ -920,21 +922,42 @@ private struct SeekBar: View {
 }
 
 /// Before the picture: the title, and what is happening.
-/// Dark plates for the keys of the player. Glass doesn't fade with the page, it vanishes.
-private extension View {
-    func plateKey<S: InsettableShape>(_ shape: S) -> some View {
-        background {
-            ZStack {
-                shape.fill(Color(white: 0.07).opacity(0.46))
-                shape.fill(LinearGradient(colors: [.white.opacity(0.13), .white.opacity(0.02), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom))      // light from above
-            }
-            .shadow(color: .black.opacity(0.28), radius: 9, y: 3)
-        }
-        .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.2), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom), lineWidth: 0.6).allowsHitTesting(false))
+private struct KeysOnKey: EnvironmentKey { static let defaultValue = true }
+private extension EnvironmentValues {
+    /// The keys of the page are shown. Real glass can't be faded from outside: there it only vanishes at the end. So every key turns its own into nothing.
+    var keysOn: Bool {
+        get { self[KeysOnKey.self] }
+        set { self[KeysOnKey.self] = newValue }
     }
+}
+/// The milky glass of Apple's own player: what is behind it melts and shines through, with no dark plate under it.
+private struct GlassKey<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @Environment(\.keysOn) private var on
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(on ? .regular : .identity, in: shape)
+        } else {
+            content.background { shape.fill(.ultraThinMaterial).environment(\.colorScheme, .dark) }
+                .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.6).allowsHitTesting(false))
+        }
+    }
+}
+private struct FadeOut: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View { if #available(iOS 26.0, *) { content } else { content.opacity(on ? 1 : 0) } }
+}
+/// What is on the glass, and whatever has none, fades by itself.
+private struct Fades: ViewModifier {
+    @Environment(\.keysOn) private var on
+    func body(content: Content) -> some View { if #available(iOS 26.0, *) { content.opacity(on ? 1 : 0) } else { content } }
+}
+private extension View {
+    func plateKey<S: InsettableShape>(_ shape: S) -> some View { modifier(Fades()).modifier(GlassKey(shape: shape)) }
+    func fades() -> some View { modifier(Fades()) }
     /// A drop of Liquid Glass, for what comes for a moment under a finger.
     @ViewBuilder func bubble<S: InsettableShape>(_ shape: S) -> some View {
-        if #available(iOS 26.0, *) { self.glassEffect(.regular.tint(.black.opacity(0.22)), in: shape) } else { self.plateKey(shape) }
+        if #available(iOS 26.0, *) { self.glassEffect(.regular, in: shape) } else { self.plateKey(shape) }
     }
     /// Liquid Glass, a little dark so that white words are read over a bright scene.
     @ViewBuilder func glassCard(_ corner: CGFloat) -> some View {
@@ -1052,17 +1075,25 @@ private struct EpisodeStrip: View {
 
 /// As tall as what is in it, and it scrolls only when there is no room.
 private struct MenuBox<Content: View>: View {
-    var deep = false            // more of the film melts behind it
+    @ViewBuilder let content: () -> Content
+    var body: some View { MenuList { content() }.padding(.vertical, 10).glassCard(26) }
+}
+
+/// As high as what is in it. Only what is too long is scrolled, and then it melts away at the ends and isn't cut.
+private struct MenuList<Content: View>: View {
+    var to: String?             // where to begin
     @ViewBuilder let content: () -> Content
     var body: some View {
         ViewThatFits(in: .vertical) {
             rows
-            ScrollView { rows }.scrollIndicators(.hidden)
+            ScrollViewReader { p in
+                ScrollView { rows.padding(.bottom, 10) }.scrollIndicators(.hidden)
+                    .mask(LinearGradient(stops: [.init(color: .black.opacity(0.25), location: 0), .init(color: .black, location: 0.04), .init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                    .onAppear { if let to { p.scrollTo(to, anchor: .center) } }
+            }
         }
-        .background { if deep { RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.regularMaterial) } }
-        .glassCard(26)
     }
-    private var rows: some View { VStack(alignment: .leading, spacing: 0) { content() }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading) }
+    private var rows: some View { VStack(alignment: .leading, spacing: 0) { content() }.frame(maxWidth: .infinity, alignment: .leading) }
 }
 
 private struct MenuTitle: View {
@@ -1086,13 +1117,17 @@ private struct MenuRow: View {
     var more: String?
     var on = false
     var opens = false
+    var tag: String?
     let action: () -> Void
     var body: some View {
         Button { Haptics.tick(); action() } label: {
             HStack(spacing: 10) {
                 Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).opacity(on ? 1 : 0).frame(width: 16)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                    HStack(spacing: 7) {
+                        Text(name).font(.system(size: 16, weight: .medium)).lineLimit(1)
+                        if let tag { Text(tag).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.85)).padding(.horizontal, 7).frame(height: 17).background(Capsule().fill(.white.opacity(0.16))) }
+                    }
                     if let more, !more.isEmpty { Text(more).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).lineLimit(1) }
                 }
                 Spacer(minLength: 0)
@@ -1101,6 +1136,8 @@ private struct MenuRow: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .frame(minHeight: more?.isEmpty == false ? 50 : 42)
+            // The one in use stands on a quiet light.
+            .background { if on { RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.white.opacity(0.1)).padding(.horizontal, 8) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(TileStyle())
@@ -1172,30 +1209,12 @@ private struct DevicesMenu: View {
 
 private struct SoundMenu: View {
     @ObservedObject var model: PlayerModel
-    private func said(_ s: Source?) -> String {
-        guard let s else { return "" }
-        return [s.facts.quality, s.sizeText, s.kind == .telegram ? "מטלגרם" : s.addon].compactMap { $0 }.joined(separator: " · ")
-    }
-    private func unsaid(_ t: Track) -> Bool { t.language.isEmpty || t.language == "und" }
-    /// Many files, mostly from Telegram, don't say which language they speak.
-    private func name(_ t: Track, _ i: Int, of n: Int) -> String { !unsaid(t) ? Language.name(t.language) : n == 1 ? "פס הקול של הסרטון" : "פס קול \(i + 1)" }
     var body: some View {
         MenuBox {
-            MenuTitle(text: "קול")
-            let sounds = model.tracks.filter { $0.kind == .audio }
-            if sounds.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
-            // One track that doesn't say its language, in a dubbed file: the line below says it all.
-            let plain = model.mixed || model.isDubbed && sounds.count == 1 && unsaid(sounds[0])
-            if !plain { ForEach(Array(sounds.enumerated()), id: \.element.id) { i, t in MenuRow(name: name(t, i, of: sounds.count), more: t.name, on: t.on) { model.pick(t) } } }
-            // Only where there really is one.
-            if model.isDubbed {
-                if !plain { MenuLine() }
-                MenuRow(name: "דיבוב לעברית", more: model.mixed ? "על התמונה של " + said(model.source) : said(model.source), on: true) {}
-                MenuRow(name: "חזרה לשמע המקורי") { model.playUndubbed() }
-            } else if let d = model.dubbed {
-                MenuLine()
-                MenuRow(name: "דיבוב לעברית", more: said(d)) { model.playDubbed() }
-            }
+            MenuTitle(text: "שמע")
+            let voices = model.voices
+            if voices.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
+            ForEach(voices) { v in MenuRow(name: v.name, more: v.more, on: v.on) { if !v.on { v.pick() } } }
         }
     }
 }
@@ -1259,73 +1278,77 @@ private struct Ending: View {
 
 /// On or off, and three small pages: which words, their timing, and how they look. All in the same place, never a page of its own.
 private struct WordsMenu: View {
-    enum Page { case main, which, timing, lines, look }
+    enum Page { case main, timing, lines, look }
     @ObservedObject var model: PlayerModel
     @State private var page = Page.main
-    @State private var last: (track: Track?, outer: OuterSubtitle?)     // to turn on again what was turned off
-
-    init(model: PlayerModel) {
-        self.model = model
-        _last = State(initialValue: (nil, nil))
-    }
-
-    private var all: [Track] { model.tracks.filter { $0.kind == .subtitle } }
-    private var mine: String { Prefs.language.isEmpty ? "he" : Prefs.language }
-    /// Hebrew and English only; and one that doesn't say, since it may be Hebrew.
-    private var shown: Set<String> { [mine, "he", "en", "und", ""] }
-    private func rank(_ l: String) -> Int { l == mine ? 0 : l == "he" ? 1 : l == "en" ? 2 : 3 }
-    private var inside: [Track] { all.filter { shown.contains($0.language) || $0.on }.sorted { rank($0.language) < rank($1.language) } }
-    private var outer: [OuterSubtitle] { let l = model.outer.filter { shown.contains($0.language) || $0 == model.picked }; return (0...3).flatMap { r in l.filter { rank($0.language) == r } } }
-    private var on: Bool { model.picked != nil || all.contains(where: \.on) }
-    private var current: String {
-        if let p = model.picked { return p.addon }
-        return all.first(where: \.on).map { _ in "בתוך הסרטון" } ?? "ללא"
-    }
 
     var body: some View {
-        MenuBox {
+        VStack(spacing: 0) {
+            // It stays while the list under it moves.
             switch page {
-            case .main: main
-            case .which: which
-            case .timing: timing
-            case .lines: lines
-            case .look: look
+            case .main: head
+            case .timing: MenuTitle(text: "סנכרון") { open(.main) }
+            case .lines: MenuTitle(text: "מה אומרים עכשיו?") { open(.timing) }
+            case .look: MenuTitle(text: "עיצוב כתוביות") { open(.main) }
+            }
+            switch page {
+            case .main: MenuList(to: model.picked?.id) { main }
+            case .timing: MenuList { timing }
+            case .lines: MenuList { lines }
+            case .look: MenuList { look }
             }
         }
+        .padding(.top, 10).padding(.bottom, 8)
+        .glassCard(26)
         .animation(.easeOut(duration: 0.18), value: page)
+        .onChange(of: page) { _, p in model.styling = p == .look }
+        .onDisappear { model.styling = false }
     }
     private func open(_ p: Page) { page = p }
-    /// The language is said only where it isn't the usual one; otherwise one thinks of the sound.
-    private func called(_ language: String, _ i: Int) -> String {
-        language == mine ? "כתוביות \(i + 1)" : language.isEmpty || language == "und" ? "כתוביות, שפה לא ידועה" : "כתוביות ב" + Language.name(language)
-    }
 
-    @ViewBuilder private var main: some View {
-        MenuTitle(text: "כתוביות")
-        MenuRow(name: "פעילות", on: on) { turnOn() }
-        MenuRow(name: "כבויות", on: !on) {
-            if on { last = (all.first(where: \.on), model.picked) }
-            model.pick(nil as OuterSubtitle?)
+    private var head: some View {
+        HStack(spacing: 7) {
+            Text("כתוביות").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            small("סנכרון") { open(.timing) }
+            small("עיצוב") { open(.look) }
         }
-        MenuLine()
-        MenuRow(name: "החלפת כתוביות", more: current, opens: true) { open(.which) }
-        MenuRow(name: "סנכרון", more: model.delay == 0 ? "מסונכרן" : String(format: "%.1f שנ׳ %@", abs(model.delay), model.delay > 0 ? "מאוחר" : "מוקדם"), opens: true) { open(.timing) }
-        MenuRow(name: "סגנון", more: "גודל \(Int((model.style.size * 100).rounded()))% · \(SubtitleStyle.colors[min(max(0, model.style.color), SubtitleStyle.colors.count - 1)].name)", opens: true) { open(.look) }
+        .padding(.leading, 20).padding(.trailing, 14).frame(height: 40)
     }
-    private func turnOn() {
-        guard !on else { return }
-        if let o = last.outer { model.pick(o) } else if let t = last.track { model.pick(t) }
-        else if let t = inside.first { model.pick(t) } else if let o = outer.first { model.pick(o) } else { model.say("אין כתוביות לסרטון הזה") }
+    private func small(_ name: String, _ action: @escaping () -> Void) -> some View {
+        Button { Haptics.tick(); action() } label: {
+            Text(name).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white.opacity(0.9)).padding(.horizontal, 12).frame(height: 28)
+                .background(Capsule().fill(.white.opacity(0.1))).overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6)).contentShape(Capsule())
+        }
+        .buttonStyle(TileStyle())
     }
 
-    @ViewBuilder private var which: some View {
-        MenuTitle(text: "כתוביות") { open(.main) }
-        ForEach(Array(inside.enumerated()), id: \.element.id) { i, t in MenuRow(name: called(t.language, i), more: ["בתוך הסרטון", t.name].filter { !$0.isEmpty }.joined(separator: " · "), on: t.on) { model.pick(t) } }
-        ForEach(Array(outer.enumerated()), id: \.element.id) { i, s in MenuRow(name: called(s.language, inside.count + i), more: [model.broken[s.id], s.addon, s.name].compactMap { $0 }.joined(separator: " · "), on: model.picked == s) { model.pick(s) } }
+    private func about(_ t: Track) -> String {
+        "מובנות בסרט" + (t.partial ? " · קטעים בלבד" : t.name.range(of: "sdh|hearing", options: [.regularExpression, .caseInsensitive]) != nil ? " · לכבדי שמיעה" : "")
+    }
+    @ViewBuilder private var main: some View {
+        let all = model.offered, on = model.picked != nil || model.tracks.contains { $0.kind == .subtitle && $0.on }
+        let before = all.inside.count, count = before + all.outer.count, name = Language.name(all.language), whole = all.inside.contains { !$0.partial }
+        MenuRow(name: "ללא כתוביות", on: !on) { model.pick(nil as OuterSubtitle?) }
+        ForEach(Array(all.inside.enumerated()), id: \.element.id) { i, t in
+            MenuRow(name: count == 1 ? name : "\(name) \(i + 1)", more: about(t), on: t.on && model.picked == nil, tag: i == 0 && whole ? "מומלץ" : nil) { model.pick(t) }
+        }
+        ForEach(Array(all.outer.enumerated()), id: \.element.id) { i, s in
+            MenuRow(name: count == 1 ? name : "\(name) \(before + i + 1)", more: [s.addon, WordsFit.made(s.release ?? s.name)].compactMap { $0 }.joined(separator: " · "),
+                    on: model.picked == s, tag: s.id == model.advised && !whole ? "מומלץ" : nil) { model.pick(s) }
+        }
+        if !model.vetted, count < 12 {
+            HStack(spacing: 9) {
+                ProgressView().controlSize(.small).tint(.white)
+                Text(count == 0 ? "מחפש כתוביות…" : "בודק עוד…").font(.system(size: 13)).foregroundStyle(.white.opacity(0.55))
+            }
+            .padding(.horizontal, 20).frame(height: 40)
+        } else if count == 0 {
+            Text("לא נמצאו כתוביות זמינות").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 20).frame(height: 44)
+        }
     }
 
     @ViewBuilder private var timing: some View {
-        MenuTitle(text: "סנכרון") { open(.main) }
         HStack(spacing: 6) {
             shift(-0.5)
             shift(-0.1)
@@ -1365,7 +1388,6 @@ private struct WordsMenu: View {
 
     /// The lines around this moment. The one that is heard is pressed, and the rest follow it.
     @ViewBuilder private var lines: some View {
-        MenuTitle(text: "מה אומרים עכשיו?") { open(.timing) }
         let t = model.clock.time - model.delay, near = model.around.filter { abs($0.from - t) < 40 }
         ForEach(Array(near.enumerated()), id: \.offset) { _, c in
             Button { Haptics.strong(); model.now(c); open(.timing) } label: {
@@ -1377,23 +1399,39 @@ private struct WordsMenu: View {
     }
 
     @ViewBuilder private var look: some View {
-        MenuTitle(text: "סגנון") { open(.main) }
-        Chips(names: SubtitleStyle.faces.map(\.name), on: SubtitleStyle.faces.firstIndex { $0.id == model.style.letters } ?? 0) { model.style.face = SubtitleStyle.faces[$0].id }
-        Chips(names: Array(SubtitleStyle.weights.prefix(model.style.letters == "arial" ? 2 : 3)), on: model.style.strength) { model.style.weight = $0 }
-        VStack(spacing: 7) { StyleBars(style: $model.style) }.padding(.horizontal, 12).padding(.top, 5)
-        HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            line("גופן") { Chips(names: SubtitleStyle.faces.map(\.name), on: SubtitleStyle.faces.firstIndex { $0.id == model.style.letters } ?? 0) { model.style.face = SubtitleStyle.faces[$0].id } }
+            line("משקל") { Chips(names: Array(SubtitleStyle.weights.prefix(model.style.letters == "arial" ? 2 : 3)), on: model.style.strength) { model.style.weight = $0 } }
+            line("צבע") { dots }
+            Rectangle().fill(.white.opacity(0.1)).frame(height: 0.7)
+            StyleBars(style: $model.style, window: false)
+            Button { Haptics.tick(); withAnimation(.easeOut(duration: 0.2)) { model.style = SubtitleStyle() } } label: {
+                Text("איפוס לברירת מחדל").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: .infinity).frame(height: 34)
+                    .background(Capsule().fill(.white.opacity(0.08))).contentShape(Capsule())
+            }
+            .buttonStyle(TileStyle())
+        }
+        .padding(.horizontal, 20).padding(.top, 6).padding(.bottom, 8)
+    }
+    private var dots: some View {
+        HStack(spacing: 13) {
             ForEach(SubtitleStyle.colors.indices, id: \.self) { i in
                 Button { Haptics.tick(); model.style.color = i } label: {
-                    Circle().fill(SubtitleStyle.colors[i].color).frame(width: 26, height: 26)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: 2).padding(-4).opacity(model.style.color == i ? 1 : 0))
+                    Circle().fill(SubtitleStyle.colors[i].color.opacity(0.9)).frame(width: 17, height: 17)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.2).padding(-3.5).opacity(model.style.color == i ? 1 : 0))
+                        .padding(5).contentShape(Rectangle())
                 }
                 .buttonStyle(TileStyle())
                 .accessibilityLabel(SubtitleStyle.colors[i].name)
             }
-            Spacer()
         }
-        .padding(.horizontal, 20).padding(.vertical, 12)
-        MenuRow(name: "חזרה לסגנון הרגיל") { model.style = SubtitleStyle() }
+    }
+    private func line<V: View>(_ name: String, @ViewBuilder _ what: () -> V) -> some View {
+        HStack(spacing: 10) {
+            Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.65)).frame(width: 38, alignment: .leading)
+            what()
+            Spacer(minLength: 0)
+        }
     }
 }
 
@@ -1402,17 +1440,17 @@ private struct Chips: View {
     let names: [String], on: Int
     let pick: (Int) -> Void
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             ForEach(Array(names.enumerated()), id: \.offset) { i, n in
                 Button { Haptics.tick(); pick(i) } label: {
-                    Text(n).font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(i == on ? .black : .white)
-                        .frame(maxWidth: .infinity).frame(height: 32).background(Capsule().fill(.white.opacity(i == on ? 1 : 0.14)))
+                    Text(n).font(.system(size: 12.5, weight: i == on ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(.white.opacity(i == on ? 1 : 0.6))
+                        .padding(.horizontal, 4).frame(maxWidth: .infinity).frame(height: 27)
+                        .background(Capsule().fill(.white.opacity(i == on ? 0.2 : 0.06))).overlay(Capsule().strokeBorder(.white.opacity(i == on ? 0.45 : 0.08), lineWidth: 0.7)).contentShape(Capsule())
                 }
                 .buttonStyle(TileStyle())
                 .accessibilityAddTraits(i == on ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 3)
     }
 }
 
@@ -1521,7 +1559,7 @@ private struct SourcesPanel: View {
     }
 }
 
-/// A value that is its own slider: the name is written inside, and a finger that goes sideways fills it.
+/// A name, its value, and under them a thin line with a white dot to pull.
 private struct FillBar: View {
     let name: String
     @Binding var value: Double
@@ -1540,14 +1578,6 @@ private struct FillBar: View {
     }
 
     private var part: Double { min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound))) }
-    private func words(_ color: Color) -> some View {
-        HStack {
-            Text(name)
-            Spacer()
-            Text(text(value)).monospacedDigit()
-        }
-        .font(.system(size: 15, weight: .semibold)).foregroundStyle(color).lineLimit(1).padding(.horizontal, 14).frame(maxHeight: .infinity)
-    }
     private func set(_ v: Double) {
         let to = min(range.upperBound, max(range.lowerBound, (v / step).rounded() * step))
         guard abs(to - value) > step / 2 else { return }
@@ -1556,18 +1586,26 @@ private struct FillBar: View {
     }
 
     var body: some View {
-        GeometryReader { g in
-            ZStack(alignment: .leading) {
-                Color.white.opacity(0.12)
-                words(.white)
-                // The same words in black, only where it is full.
-                ZStack(alignment: .leading) { Color.white; words(.black).frame(width: g.size.width) }
-                    .frame(width: g.size.width * part, alignment: .leading).clipped()
+        VStack(spacing: 3) {
+            HStack {
+                Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                Text(text(value)).font(.system(size: 12.5, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.55))
             }
-            .animation(.easeOut(duration: 0.12), value: value)
+            GeometryReader { g in
+                let dot: CGFloat = loose == nil ? 15 : 18
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.16)).frame(height: 3)
+                    Capsule().fill(.white.opacity(0.7)).frame(width: max(3, g.size.width * part), height: 3)
+                    Circle().fill(.white).frame(width: dot, height: dot).shadow(color: .black.opacity(0.35), radius: 2.5, y: 1).padding(.leading, max(0, (g.size.width - dot) * part))
+                }
+                .frame(height: g.size.height)
+                .animation(.easeOut(duration: 0.12), value: value)
+                .animation(.easeOut(duration: 0.15), value: loose == nil)
+            }
+            .frame(height: 19)
         }
-        .frame(height: 42)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .contentShape(Rectangle())
         .overlay {
             // The panels are in Hebrew, so it fills from the right.
             SidePan { by, width in
@@ -1590,13 +1628,14 @@ private struct FillBar: View {
 
 private struct StyleBars: View {
     @Binding var style: SubtitleStyle
+    var window = true           // the floating window has a size of its own
     var body: some View {
         FillBar("גודל", $style.size, 0.6...2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
         FillBar("בהירות", Binding(get: { style.light ?? 1 }, set: { style.light = $0 }), 0.3...1, 0.05) { "\(Int(($0 * 100).rounded()))%" }
         FillBar("מיקום", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("קו מתאר", Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), 0...2, 0.1) { $0 < 0.05 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("רקע", $style.back, 0...0.9, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
-        FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" }
+        if window { FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" } }
     }
 }
 
