@@ -16,12 +16,14 @@ final class PlayerCenter: ObservableObject {
             noAddons = m
             return
         }
+        TVIsland.shared.step()
         request = PlayRequest(match: m, episode: episode, choose: choose, at: at)
     }
     /// What played on another device goes on here.
     func go(_ r: PlayRequest) {
         Haptics.strong()
         settings = false
+        TVIsland.shared.step()
         guard request != nil else { return request = r }
         // Another film is open: it leaves first.
         model?.closing = true
