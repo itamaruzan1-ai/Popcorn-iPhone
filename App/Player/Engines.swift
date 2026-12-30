@@ -10,6 +10,27 @@ struct Track: Identifiable, Equatable, Sendable {
     let language: String
     let name: String
     var on: Bool
+    var codec = ""              // as mpv calls it, with its profile
+    var channels = 0
+
+    /// Not the film's own sound: someone talks over it.
+    var extra: Bool { name.range(of: "comment|descri|director|isolated", options: [.regularExpression, .caseInsensitive]) != nil }
+    /// Only the signs, or only what is said in other languages.
+    var partial: Bool { kind == .subtitle && name.range(of: "forced|signs|songs|כפוי", options: [.regularExpression, .caseInsensitive]) != nil }
+    /// The name that is printed on the box, only by what is known about it.
+    var format: String {
+        let c = codec.lowercased(), all = c + " " + name.lowercased()
+        let kind: String? = all.contains("atmos") ? "Dolby Atmos" : c.hasPrefix("truehd") || c.hasPrefix("mlp") ? "Dolby TrueHD" : c.hasPrefix("eac3") ? "Dolby Digital Plus" : c.hasPrefix("ac3") ? "Dolby Digital"
+            : c.hasPrefix("dts") || c.hasPrefix("dca") ? (all.contains("dts:x") || all.contains("dts-x") ? "DTS:X" : all.range(of: "hd[ -]?ma|master", options: .regularExpression) != nil ? "DTS-HD MA" : "DTS")
+            : c.hasPrefix("aac") ? "AAC" : c.hasPrefix("flac") ? "FLAC" : c.hasPrefix("opus") ? "Opus" : c.hasPrefix("pcm") ? "PCM" : c.hasPrefix("mp3") ? "MP3" : nil
+        let wide = [1: "מונו", 2: "סטריאו", 6: "5.1", 7: "6.1", 8: "7.1"][channels]
+        return [kind, wide].compactMap { $0 }.joined(separator: " · ")
+    }
+    /// The better sound: more of the room first, and then how little was thrown away.
+    var worth: Int {
+        let f = format, order = ["DTS:X", "Dolby TrueHD", "DTS-HD MA", "FLAC", "PCM", "Dolby Atmos", "DTS", "Dolby Digital Plus", "Dolby Digital", "Opus", "AAC", "MP3"]
+        return channels * 20 + (codec.lowercased().hasPrefix("truehd") && f.contains("Atmos") ? 15 : order.firstIndex { f.hasPrefix($0) }.map { 13 - $0 } ?? 0)
+    }
 }
 
 enum EngineEvent: Sendable {
@@ -36,6 +57,7 @@ protocol PlayerEngine: AnyObject {
     var view: UIView { get }
     var tell: ((EngineEvent) -> Void)? { get set }
     var floats: Bool { get }                    // has a floating window
+    func land() -> Bool                         // the window comes back to the page; false: there was none
     func load(_ url: URL, headers: [String: String], at: Double)
     func play()
     func pause()
@@ -153,6 +175,11 @@ final class AppleEngine: NSObject, PlayerEngine {
     func subtitles(_ s: SubtitleStyle, delay: Double) {}
     func patient(_ s: Double) { player.currentItem?.preferredForwardBufferDuration = s > 5 ? s * 3 : 0 }
     func float() { if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() } else { pip?.startPictureInPicture() } }
+    func land() -> Bool {
+        guard let pip, pip.isPictureInPictureActive else { return false }
+        pip.stopPictureInPicture()
+        return true
+    }
     private func clear() {
         watch.forEach { $0.invalidate() }
         watch = []
@@ -284,8 +311,8 @@ private final class MPVCore: @unchecked Sendable {
             let p = "track-list/\(i)/"
             guard let sort = text(m, p + "type"), ["audio", "sub"].contains(sort), let id = text(m, p + "id") else { return nil }
             let language = Language.code(text(m, p + "lang") ?? "")
-            let more = [text(m, p + "title"), sort == "audio" ? text(m, p + "codec")?.uppercased() : nil, sort == "audio" ? text(m, p + "demux-channel-count").map { "\($0) ערוצים" } : nil]
-            return Track(id: id, kind: sort == "audio" ? .audio : .subtitle, language: language, name: more.compactMap { $0 }.joined(separator: " · "), on: text(m, p + "selected") == "yes" && text(m, p + "main-selection") != "1")        // the other one is only listened to
+            return Track(id: id, kind: sort == "audio" ? .audio : .subtitle, language: language, name: text(m, p + "title") ?? "", on: text(m, p + "selected") == "yes" && text(m, p + "main-selection") != "1",        // the other one is only listened to
+                         codec: [text(m, p + "codec"), text(m, p + "codec-profile")].compactMap { $0 }.joined(separator: " "), channels: Int(text(m, p + "demux-channel-count") ?? "") ?? 0)
         }
     }
 
@@ -589,6 +616,11 @@ final class MPVEngine: PlayerEngine {
     var standing: Bool { floater.ready }
     /// The film is really seen somewhere.
     var seen: Bool { floater.open }
+    func land() -> Bool {
+        guard floater.open else { return false }
+        floater.stop()
+        return true
+    }
 
     private func small() {
         core?.frames(true) { [weak self] bright in

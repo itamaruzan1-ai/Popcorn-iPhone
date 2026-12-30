@@ -82,7 +82,13 @@ final class PlayerModel: ObservableObject {
 
     private var ids: [String] = []
     private var cues: [Cue] = []
-    private var files: [String: [Cue]] = [:]    // those that were read already
+    @Published private var files: [String: [Cue]] = [:]     // those that were read already, and are good
+    private var tongues: [String: String] = [:]             // what they are really written in
+    private var prints: [String: Int] = [:]
+    private var vetting: Task<Void, Never>?
+    @Published private(set) var vetted = false              // all that matters was read
+    @Published private(set) var advised: String?            // what was chosen as the best for this file
+    @Published var styling = false                          // the page of how the words look is open
     private var searching: Task<Void, Never>?   // for the words that fit best
     private var compared = 0                      // how often others were compared with what is heard
     private var plainCues: [Cue] = []           // as they are in the file
@@ -173,6 +179,11 @@ final class PlayerModel: ObservableObject {
         picked = nil
         cues = []
         files = [:]
+        tongues = [:]
+        prints = [:]
+        advised = nil
+        vetted = false
+        vetting?.cancel()
         searching?.cancel()
         compared = 0
         next = nil
@@ -283,6 +294,56 @@ final class PlayerModel: ObservableObject {
         if mixed, mix?.voice == s { unmixed.insert(s.id) } else { unmixed.remove(s.id) }
         mix = nil
         play(s, chosen: true)
+    }
+
+    // MARK: the languages of the sound
+
+    private static let unsaid: Set<String> = ["", "und", "mul", "mis", "zxx", "qaa"]
+    private var voice: String?                  // chosen by hand among the sounds of a file, for the episodes that follow
+    private func best(_ l: String) -> Track? {
+        let all = tracks.filter { $0.kind == .audio && !$0.extra && Language.plain($0.language) == l }
+        guard let top = all.max(by: { $0.worth < $1.worth }) else { return nil }
+        return all.first { $0.on && $0.worth == top.worth } ?? all.first { $0.worth == top.worth }
+    }
+
+    struct Voice: Identifiable {
+        let id: String, name: String, more: String, on: Bool
+        let pick: () -> Void
+    }
+    /// The language the film was made in, the Hebrew dub and the English one: three at the most, wherever each of them is.
+    var voices: [Voice] {
+        let all = tracks.filter { $0.kind == .audio && !$0.extra }, dub = isDubbed
+        let first = original.isEmpty ? (dub ? "" : all.first(where: { !Self.unsaid.contains($0.language) })?.language ?? "") : original
+        var out: [Voice] = []
+        func said(_ s: Source?) -> [String] { [s?.facts.quality, s?.kind == .telegram ? "מטלגרם" : s?.addon].compactMap { $0 } }
+        // As it was made.
+        let own = first == "he" ? "עברית (מקורית)" : first.isEmpty ? "שמע מקורי" : Language.name(first) + (original.isEmpty ? "" : " (מקורית)")
+        if dub, first != "he" {
+            out.append(Voice(id: "original", name: own, more: mixed ? (first.isEmpty ? "" : best(first)?.format ?? "") : (undubbed?.facts.quality).map { "וידאו \($0)" } ?? "", on: false) { [weak self] in self?.voice = nil; self?.playUndubbed() })
+        } else if let t = best(first) ?? all.first(where: { Self.unsaid.contains($0.language) }) {
+            out.append(Voice(id: "original", name: own, more: t.format, on: t.on) { [weak self] in self?.speak(t, nil) })
+        }
+        // Dubbed to Hebrew: inside this very file, or in one of its own.
+        if first != "he" {
+            if dub {
+                let t = all.first(where: \.on)
+                out.append(Voice(id: "he", name: "עברית (דיבוב)", more: ((mixed ? [] : [t?.format ?? ""]) + (mixed ? ["על תמונת \(source?.facts.quality ?? "המקור")"] : said(source))).filter { !$0.isEmpty }.joined(separator: " · "), on: true) {})
+            } else if let t = best("he") {
+                out.append(Voice(id: "he", name: "עברית (דיבוב)", more: t.format, on: t.on) { [weak self] in self?.speak(t, "he") })
+            } else if let d = dubbed {
+                var same = false
+                if Prefs.mix, let s = source, case .fits? = Mix.known(s, d) { same = true }
+                out.append(Voice(id: "he", name: "עברית (דיבוב)", more: same ? "אותה תמונה · \(source?.facts.quality ?? "")" : (["וידאו \(d.facts.quality ?? "אחר")"] + said(d).suffix(1)).joined(separator: " · "), on: false) { [weak self] in self?.playDubbed() })
+            }
+        }
+        if first != "en", !mixed, let t = best("en") {
+            out.append(Voice(id: "en", name: "אנגלית (דיבוב)", more: t.format, on: t.on && !dub) { [weak self] in self?.speak(t, "en") })
+        }
+        return out
+    }
+    private func speak(_ t: Track, _ l: String?) {
+        voice = l
+        pick(t)
     }
 
     // MARK: the Hebrew dub
@@ -673,7 +734,7 @@ final class PlayerModel: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         UIApplication.shared.isIdleTimerDisabled = true
         engine?.tell = { [weak self] e in self?.heard(e) }
-        (engine as? MPVEngine)?.prefer(wanted(s) ? "he" : Prefs.original ? original : "")
+        (engine as? MPVEngine)?.prefer(wanted(s) ? "he" : voice != nil ? voice! : Prefs.original ? original : "")
         if mix?.film != s { mix = nil }
         if let m = mix, let e = engine as? MPVEngine {
             soundSet = true
@@ -698,6 +759,7 @@ final class PlayerModel: ObservableObject {
             outer = list
             asked = true
             choose()
+            vet()
         }
     }
 
@@ -773,6 +835,12 @@ final class PlayerModel: ObservableObject {
 
     /// The film speaks its own language. A source that has only another one is left, unless the owner chose it.
     private func hearOriginal() {
+        // What was chosen in the episode before goes on in this one.
+        if !soundSet, let voice, let t = best(voice) {
+            soundSet = true
+            if !t.on { engine?.pick(t, kind: .audio); mark(t.id, .audio) }
+            return
+        }
         if !soundSet, let s = source, wanted(s), tracks.contains(where: { $0.kind == .audio }) {
             soundSet = true
             if let t = tracks.first(where: { $0.kind == .audio && $0.language == "he" }), !t.on { engine?.pick(t, kind: .audio); mark(t.id, .audio) }
@@ -782,9 +850,8 @@ final class PlayerModel: ObservableObject {
         let all = tracks.filter { $0.kind == .audio }
         guard !all.isEmpty else { return }
         soundSet = true
-        func extra(_ t: Track) -> Bool { t.name.range(of: "comment|descri|director|isolated", options: [.regularExpression, .caseInsensitive]) != nil }
-        let mine = all.filter { Language.plain($0.language) == original }, unknown = all.filter { ["", "und", "mul", "mis", "zxx", "qaa"].contains($0.language) }
-        if let t = mine.first(where: { $0.on && !extra($0) }) ?? mine.first(where: { !extra($0) }) ?? mine.first ?? unknown.first(where: \.on) ?? unknown.first {
+        let mine = all.filter { Language.plain($0.language) == original }, unknown = all.filter { Self.unsaid.contains($0.language) }
+        if let t = best(original) ?? mine.first ?? unknown.first(where: \.on) ?? unknown.first {
             if !t.on { engine?.pick(t, kind: .audio); mark(t.id, .audio) }
         } else if !ownChoice, let s = source {
             if foreign == nil { foreign = s }
@@ -1028,19 +1095,87 @@ final class PlayerModel: ObservableObject {
     private func ranked(_ language: String) -> [OuterSubtitle] {
         let video = source.map { $0.filename ?? $0.title }
         var all: [(s: OuterSubtitle, worth: Double)] = []
-        for (i, s) in outer.enumerated() where s.language == language && broken[s.id] == nil {
-            all.append((s, WordsFit.alike(s.release, video) - Double(i) * 0.15))
+        for (i, s) in outer.enumerated() where broken[s.id] == nil {
+            let t = tongue(s)
+            // Those that don't say may be Hebrew. They come last, and what is written in them decides.
+            guard t == language || (t.isEmpty && language == mine) else { continue }
+            all.append((s, WordsFit.alike(s.release, video) - Double(i) * 0.15 - (t.isEmpty ? 6 : 0)))
         }
         return all.sorted { $0.worth > $1.worth }.map(\.s)
     }
+    private var mine: String { Prefs.language.isEmpty ? "he" : Prefs.language }
+    private func tongue(_ s: OuterSubtitle) -> String {
+        if let t = tongues[s.id] { return t }
+        if !s.language.isEmpty, s.language != "und" { return s.language }
+        let said = [s.name, s.release, s.url.lastPathComponent.removingPercentEncoding].compactMap { $0 }.joined(separator: " ")
+        return Self.told(said)
+    }
+    private static func told(_ s: String) -> String {
+        func has(_ p: String) -> Bool { s.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
+        return has("עברית|(?<![a-z])(heb|hebrew)(?![a-z])") ? "he" : has("(?<![a-z])(eng|english)(?![a-z])") ? "en" : ""
+    }
+    private func tongue(_ t: Track) -> String { t.language.isEmpty || t.language == "und" ? Self.told(t.name) : t.language }
+
+    /// What there is to choose from: in Hebrew, and only where there is none, in English. Only files that were read and are good, each once.
+    var offered: (inside: [Track], outer: [OuterSubtitle], language: String) {
+        for l in mine == "en" ? ["en"] : [mine, "en"] {
+            let i = tracks.filter { $0.kind == .subtitle && tongue($0) == l }
+            var once = Set<Int>()
+            var o = ranked(l).filter { files[$0.id] != nil && tongue($0) == l }
+            if let a = o.firstIndex(where: { $0.id == (picked?.id ?? advised) }) { o.insert(o.remove(at: a), at: 0) }       // of two alike the one in use stays
+            o = o.filter { prints[$0.id].map { once.insert($0).inserted } ?? true }
+            if let a = o.firstIndex(where: { $0.id == advised }) { o.insert(o.remove(at: a), at: 0) }
+            if !i.isEmpty || !o.isEmpty { return (i, Array(o.prefix(12)), l) }
+            if !vetted && l == mine { break }           // it isn't known yet that there are none
+        }
+        return ([], [], mine)
+    }
+
+    /// The rest are read quietly while the film runs, so that the list holds only what works.
+    private func vet() {
+        vetting?.cancel()
+        vetted = false
+        vetting = Task {
+            for _ in 0..<120 where stage != .on || waiting || Date().timeIntervalSince(begun) < 5 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+            }
+            for l in mine == "en" ? ["en"] : [mine, "en"] {
+                var good = 0
+                var rest = ranked(l).prefix(40).map { $0 }
+                while !rest.isEmpty, good < 12 {
+                    let now = Array(rest.prefix(2))
+                    rest.removeFirst(now.count)
+                    async let a = read(now[0])
+                    if now.count > 1 { _ = await read(now[1]) }
+                    _ = await a
+                    if Task.isCancelled { return }
+                    good += now.filter { files[$0.id] != nil && tongue($0) == l }.count
+                }
+                if good > 0 || tracks.contains(where: { $0.kind == .subtitle && tongue($0) == l }) { break }
+            }
+            vetted = true
+            if picked == nil { choose() }
+        }
+    }
+
     /// Reads it, once, and looks whether it is really what it says. A message in place of the words is never shown.
     private func read(_ s: OuterSubtitle) async -> [Cue]? {
         if let f = files[s.id] { return f }
         let r = await SubtitleFile.load(s.url)
         guard !Task.isCancelled else { return nil }
-        if r.trouble == nil, WordsFit.judge(r.cues, language: s.language, length: fullLength) != nil {
-            files[s.id] = r.cues
-            return r.cues
+        if r.trouble == nil {
+            let cues = r.cues, said = tongue(s)
+            let (real, print) = await Task.detached { (WordsFit.tongue(cues), WordsFit.print(cues)) }.value
+            guard !Task.isCancelled else { return nil }
+            // What is written in it counts more than what was said about it.
+            let l = real.isEmpty ? said : real
+            if l == mine || l == "en", WordsFit.judge(cues, language: l, length: fullLength) != nil {
+                tongues[s.id] = l
+                prints[s.id] = print
+                files[s.id] = cues
+                return cues
+            }
         }
         broken[s.id] = r.trouble ?? "הקובץ פגום"
         return nil
@@ -1059,7 +1194,7 @@ final class PlayerModel: ObservableObject {
                     var waits = false
                     for await (i, c) in group {
                         if i < 0 { break }              // long enough
-                        guard let c else { continue }
+                        guard let c, tongue(some[i]) == language else { continue }
                         let s = some[i], worth = WordsFit.alike(s.release, video) - Double(i) * 0.15 + (WordsFit.judge(c, language: language, length: fullLength) ?? -20)
                         if worth > best?.worth ?? -.infinity { best = (s, worth) }
                         if !waits {
@@ -1085,7 +1220,7 @@ final class PlayerModel: ObservableObject {
     private func better(than p: OuterSubtitle, _ fits: @escaping @Sendable ([Cue]) -> Bool) {
         searching?.cancel()
         searching = Task {
-            for s in ranked(p.language).prefix(12) where s != p {
+            for s in ranked(tongue(p)).prefix(12) where s != p {
                 guard let c = await read(s), !Task.isCancelled else { if Task.isCancelled { return }; continue }
                 let good = await Task.detached { fits(c) }.value
                 guard !Task.isCancelled, picked == p, !chosenWords, !byHand else { return }
@@ -1099,6 +1234,7 @@ final class PlayerModel: ObservableObject {
 
     private func own(_ s: OuterSubtitle?) {
         picked = s
+        if let s, !chosenWords { advised = s.id }
         cues = []
         plainCues = []
         fitter?.cancel()
@@ -1119,12 +1255,11 @@ final class PlayerModel: ObservableObject {
                 if Prefs.sync { fit() }
                 return
             }
-            let trouble = broken[s.id] ?? "הקובץ פגום"
             picked = nil
             // Another one in the same language, also when this one was chosen by hand: nobody chose a message about an error.
-            if !ranked(s.language).isEmpty {
-                if chosenWords { say("הכתוביות האלה פגומות, מחליף לאחרות") }
-                return find(s.language) { [weak self] in self?.say("לא נמצאו כתוביות תקינות") }
+            let l = tongue(s).isEmpty ? mine : tongue(s)
+            if !ranked(l).isEmpty {
+                return find(l) { [weak self] in self?.say("לא נמצאו כתוביות זמינות") }
             }
             // mpv knows more kinds of files.
             if let m = engine as? MPVEngine {
@@ -1133,7 +1268,7 @@ final class PlayerModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 if tracks.filter({ $0.kind == .subtitle }).count > had || picked != nil { return }
             }
-            say("הכתוביות לא נטענו: \(trouble)")
+            say("לא נמצאו כתוביות זמינות")
         }
     }
 
@@ -1142,19 +1277,19 @@ final class PlayerModel: ObservableObject {
         let want = Prefs.language
         guard !chosenWords, !want.isEmpty else { return }
         // A Hebrew dub needs no Hebrew words under it.
-        if let s = source, wanted(s), want == "he" {
+        if want == "he", let s = source, wanted(s) || (voice == "he" && tracks.contains { $0.kind == .audio && $0.language == "he" }) {
             engine?.pick(nil, kind: .subtitle)
             mark(nil, .subtitle)
             return own(nil)
         }
-        if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == want }) {
+        if let t = tracks.first(where: { $0.kind == .subtitle && tongue($0) == want && !$0.partial }) {
             if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
             own(nil)
         } else if picked == nil, !ranked(want).isEmpty {
             find(want) { [weak self] in self?.choose() }        // none was good: whatever comes after it
         } else if picked == nil, asked, want == "he" {
             // No Hebrew anywhere: English is better than nothing.
-            if let t = tracks.first(where: { $0.kind == .subtitle && $0.language == "en" }) {
+            if let t = tracks.first(where: { $0.kind == .subtitle && tongue($0) == "en" && !$0.partial }) {
                 if !t.on { engine?.pick(t, kind: .subtitle); mark(t.id, .subtitle) }
             } else if !ranked("en").isEmpty { find("en") {} }
         }
@@ -1194,8 +1329,20 @@ final class PlayerModel: ObservableObject {
         ]
     }
 
+    private var wasAway = false
+    /// Whoever comes back to the app comes back to the film. The phone doesn't always listen the first time, right when the app wakes up.
+    private func land() {
+        Task {
+            for wait in [0.25, 0.9, 1.2, 1.5] {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+                guard UIApplication.shared.applicationState != .background, let e = engine, e.land() else { return }
+            }
+        }
+    }
+
     /// A swipe up: the film goes on in the floating window.
     private func leaving(_ on: Bool) {
+        if !on, wasAway { wasAway = false; land() }
         settle()
         guard let m = engine as? MPVEngine else { return }
         if on { if Prefs.floats && stage == .on && !paused { m.leaving(true) } } else { m.leaving(false) }
@@ -1209,6 +1356,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func behind(_ on: Bool) {
+        if on { wasAway = true }
         keep()
         settle()
         guard let m = engine as? MPVEngine else { return }
@@ -1269,6 +1417,7 @@ final class PlayerModel: ObservableObject {
         doubting?.cancel()
         mixing?.cancel()
         words?.cancel()
+        vetting?.cancel()
         fitter?.cancel()
         glimpse.close()
         engine?.stop()
