@@ -254,7 +254,7 @@ private final class MPVCore: @unchecked Sendable {
         mpv_set_option(m, "wid", MPV_FORMAT_INT64, &wid)
         for (k, v) in [("vo", "gpu-next"), ("gpu-api", "vulkan"), ("gpu-context", "moltenvk"), ("hwdec", "videotoolbox"), ("video-rotate", "no"),
                        ("target-colorspace-hint", "yes"), ("keep-open", "yes"), ("idle", "yes"), ("cache", "yes"), ("cache-pause-wait", "4"), ("demuxer-max-bytes", "200MiB"),
-                       ("demuxer-max-back-bytes", "40MiB"), ("network-timeout", "25"), ("audio-fallback-to-null", "yes"), ("sid", "no"),
+                       ("demuxer-max-back-bytes", "40MiB"), ("network-timeout", "25"), ("audio-fallback-to-null", "yes"), ("audio-exclusive", "yes"), ("sid", "no"),
                        ("sub-auto", "no"), ("sws-allow-zimg", "no"), ("sws-scaler", "bilinear"), ("secondary-sub-visibility", "no"), ("sub-ass-override", "force"), ("sub-ass-style-overrides", "Encoding=-1"), ("sub-font", "Rubik"), ("sub-fonts-dir", Bundle.main.bundlePath + "/Fonts"), ("load-scripts", "no"), ("config", "no")] {
             mpv_set_option_string(m, k, v)
         }

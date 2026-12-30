@@ -877,6 +877,7 @@ final class PlayerModel: ObservableObject {
             if l > 0 { length = l }
             if stage == .starting && l > 0 { stage = .on }
             guardian?.cancel()
+            own()
             tellPhone()
             if floatSoon { floatSoon = false; engine?.float() }
         case .time(let t): if stage != .starting || Date().timeIntervalSince(begun) > 0.4 { moved(t) }
@@ -891,7 +892,7 @@ final class PlayerModel: ObservableObject {
         case .paused(let on):
             paused = on
             last = Date()
-            if on { guardian?.cancel(); Watched.shared.save() }
+            if on { guardian?.cancel(); Watched.shared.save() } else { own() }
             tellPhone()
         case .tracks(let l):
             let new = tracks.isEmpty && !l.isEmpty
@@ -1385,6 +1386,14 @@ final class PlayerModel: ObservableObject {
         }
         if on && !Prefs.behind { m.pause() }
         m.picture(!on)
+    }
+
+    /// The card in Control Center belongs only to a sound that doesn't mix with others, and mpv makes its own mix unless it is told not to.
+    private func own() {
+        let s = AVAudioSession.sharedInstance()
+        guard s.category != .playback || s.categoryOptions.contains(.mixWithOthers) else { return }
+        try? s.setCategory(.playback, mode: .moviePlayback)
+        try? s.setActive(true)
     }
 
     private var art: MPMediaItemArtwork?
