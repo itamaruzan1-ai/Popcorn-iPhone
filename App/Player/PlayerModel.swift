@@ -59,6 +59,8 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var outer: [OuterSubtitle] = []
     @Published private(set) var picked: OuterSubtitle?
     @Published private(set) var next: Episode?
+    @Published private(set) var upNext: Int?        // seconds until the next episode begins, near the end of this one
+    private var stays = false                       // "not now": it ends here
     @Published var closing = false
     @Published var filled = false { didSet { engine?.fill(filled) } }
     @Published var rate = 1.0 { didSet { engine?.speed(rate); tellPhone() } }
@@ -967,6 +969,10 @@ final class PlayerModel: ObservableObject {
             warmed = true
             AddonStore.shared.warm(type: type, ids: numbers(n))
         }
+        let left = Prefs.next && next != nil && length > 300 ? (length - t) / max(rate, 0.25) : 99
+        if left > 30 { stays = false }
+        let soon = left <= 10.5 && !stays ? max(1, Int(left.rounded())) : nil
+        if soon != upNext { upNext = soon }
         if picked != nil {
             let now = SubtitleFile.at(t - delay, in: cues)
             if now != clock.words {
@@ -993,14 +999,26 @@ final class PlayerModel: ObservableObject {
         Watched.shared.save()
         if let n = next {
             if let id = match.tmdb { Episodes.remember(show: id, season: n.season, number: n.number) }
-            if Prefs.next { return go(n) }
+            if Prefs.next && !stays { return go(n) }
         }
         closing = true
     }
 
+    /// The keys of the small card at the end of an episode.
+    func goNow() {
+        guard let n = next else { return }
+        Watched.shared.put(match, episode, at: length, length: length, minutes: 0)
+        Watched.shared.save()
+        if let id = match.tmdb { Episodes.remember(show: id, season: n.season, number: n.number) }
+        go(n)
+    }
+    func stay() { stays = true; upNext = nil }
+
     /// Another episode, from the same release where there is one.
     func go(_ e: Episode) {
-        keep()
+        if clock.time < length * Watched.Entry.enough { keep() } else { Watched.shared.save() }     // what was finished stays finished
+        upNext = nil
+        stays = false
         group = source?.group
         engine?.pause()
         guardian?.cancel()

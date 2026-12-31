@@ -1,3 +1,4 @@
+import UserNotifications
 import AVKit
 import MediaPlayer
 import Network
@@ -86,6 +87,10 @@ final class NetState: @unchecked Sendable {
 
 /// On the phone the pages stand upright; only the player turns.
 final class PopcornDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = AlertTaps.shared
+        return true
+    }
     @MainActor static var turns: UIInterfaceOrientationMask = Pad.on ? .all : .portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.turns }
 

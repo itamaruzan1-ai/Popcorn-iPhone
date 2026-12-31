@@ -155,12 +155,14 @@ struct PlayerPage: View {
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
                 if let o = offer { offered(o, g.size) }
+                if let s = model.upNext, let n = model.next, !curtain, sheet == nil { nextCard(n, s, g.size) }
                 if let p = card { sidePanel(p, g.size) }
                 if let m = menu { smallMenu(m, g.size) }
                 if sheet == .episodes { episodes(g.size) }
             }
             .onChange(of: g.size, initial: true) { _, s in beside = Pad.on || s.width > s.height }
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: sheet)
+            .animation(.spring(response: 0.42, dampingFraction: 0.84), value: model.upNext == nil)
         }
         .ignoresSafeArea()
         .environment(\.layoutDirection, .leftToRight)       // time runs from left to right, also in Hebrew
@@ -306,6 +308,42 @@ struct PlayerPage: View {
             if mine == offers { withAnimation(.easeOut(duration: 0.25)) { offer = nil } }
         }
     }
+    /// The next episode is about to begin: now, or not at all.
+    private func nextCard(_ e: Episode, _ seconds: Int, _ size: CGSize) -> some View {
+        let wide = size.width > size.height
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Color(white: 0.16).frame(width: 96, height: 54)
+                    .overlay { if e.still != nil { Poster(url: e.still, points: 96) } }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(seconds == 1 ? "הפרק הבא בעוד שנייה" : "הפרק הבא בעוד \(seconds) שניות").font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                        .contentTransition(.numericText(countsDown: true)).animation(.easeOut(duration: 0.25), value: seconds)
+                    Text(e.name ?? e.label).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 10) {
+                Text("עכשיו").font(.system(size: 15, weight: .bold)).foregroundStyle(.black)
+                    .frame(maxWidth: .infinity).frame(height: 40).background(Capsule().fill(.white))
+                    .press("לפרק הבא עכשיו") { model.goNow() }
+                Text("ביטול").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).frame(height: 40).background(Capsule().fill(.white.opacity(0.16)))
+                    .press("להישאר בפרק הזה") { model.stay() }
+            }
+        }
+        .padding(14)
+        .environment(\.layoutDirection, .rightToLeft)
+        .frame(width: 300)
+        .glassCard(24)
+        .padding(.trailing, max(20, Self.edges.right + (wide ? 12 : 0)))
+        .padding(.bottom, keysOn ? (wide ? 96 : Self.edges.bottom + 150) : (wide ? 26 : Self.edges.bottom + 40))
+        .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+        .animation(.easeInOut(duration: 0.3), value: keysOn)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
     private func offered(_ o: Offer, _ size: CGSize) -> some View {
         HStack(spacing: 9) {
             Image(systemName: "rotate.right")

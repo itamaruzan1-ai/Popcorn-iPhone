@@ -6,6 +6,8 @@ struct PopcornApp: App {
     @Environment(\.scenePhase) private var phase
     @UIApplicationDelegateAdaptor(PopcornDelegate.self) private var delegate
 
+    init() { Backup.wake() }
+
     var body: some Scene {
         WindowGroup {
             WatchTodayView()
@@ -15,12 +17,32 @@ struct PopcornApp: App {
                 .environment(\.layoutDirection, .rightToLeft)
                 .tint(Color(red: 1, green: 0.776, blue: 0.294))
                 .task { TVIsland.shared.adopt() }
-                .onChange(of: phase) { _, p in if p == .background { TVIsland.shared.away() } }
-                .onOpenURL { u in
-                    // A tap on the small remote opens the large one, and that one brings its own to the island.
-                    guard u.scheme == "popcorntv", let remote = URL(string: "gabrielshalat://remote") else { return }
-                    UIApplication.shared.open(remote) { opened in if opened { TVIsland.shared.end() } }
+                .onChange(of: phase) { _, p in if p == .background { TVIsland.shared.away(); away() } }
+                .task(id: phase) {
+                    guard phase == .active else { return }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)       // the first page comes first
+                    guard !Task.isCancelled else { return }
+                    // On its own: leaving the app doesn't cut it in the middle.
+                    Task { @MainActor in
+                        await Ahead.shared.refresh()
+                        await WidgetFeed.shared.update()
+                    }
                 }
+                .onOpenURL { Routes.open($0) }
+        }
+        .backgroundTask(.appRefresh(Ahead.task)) { await Ahead.shared.behind() }
+    }
+
+    /// The widgets hear where the film stopped, and the copies are kept.
+    private func away() {
+        Ahead.askForTime()
+        var task = UIBackgroundTaskIdentifier.invalid
+        func end() { if task != .invalid { UIApplication.shared.endBackgroundTask(task); task = .invalid } }
+        task = UIApplication.shared.beginBackgroundTask { end() }
+        Task { @MainActor in
+            try? await Backup.save()
+            await WidgetFeed.shared.update()
+            end()
         }
     }
 }

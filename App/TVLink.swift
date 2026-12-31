@@ -185,8 +185,9 @@ final class TVLink: ObservableObject {
         switch q["op"] as? String {
         case "sync":
             Self.learn(q["spots"])
-            let since = Date(timeIntervalSince1970: (q["since"] as? Double ?? 0) / 1000)
-            return ["ok": true, "time": Int64(Date().timeIntervalSince1970 * 1000), "spots": Self.told(since), "now": PlayerCenter.shared.model.flatMap { Self.json($0, whole: false) } ?? NSNull()]
+            let since = Date(timeIntervalSince1970: (q["since"] as? Double ?? 0) / 1000), lists = Self.lists(Date(timeIntervalSince1970: (q["lists"] as? Double ?? 0) / 1000))
+            Self.learn(votes: q["votes"], stars: q["stars"])
+            return ["ok": true, "time": Int64(Date().timeIntervalSince1970 * 1000), "spots": Self.told(since), "votes": lists.votes, "stars": lists.stars, "now": PlayerCenter.shared.model.flatMap { Self.json($0, whole: false) } ?? NSNull()]
         case "take":
             guard let m = PlayerCenter.shared.model, var j = Self.json(m, whole: true) else { return ["error": "nothing"] }
             j["ok"] = true
@@ -348,7 +349,15 @@ final class TVLink: ObservableObject {
         var playing: Now?
         for d in others {
             let start = Date().timeIntervalSince1970
-            guard let a = try? await ask("sync", ["since": Int64(time("synced", d)), "spots": Self.told(Date(timeIntervalSince1970: time("sent", d)))], of: d, wait: 4) else { continue }
+            let lists = Self.lists(Date(timeIntervalSince1970: time("told", d)))
+            guard let a = try? await ask("sync", ["since": Int64(time("synced", d)), "spots": Self.told(Date(timeIntervalSince1970: time("sent", d))),
+                                                  "lists": Int64(time("heard", d)), "votes": lists.votes, "stars": lists.stars], of: d, wait: 4) else { continue }
+            // An older version there doesn't know the lists yet, and hears them all when it does.
+            if a["votes"] != nil {
+                time("told", d, start)
+                Self.learn(votes: a["votes"], stars: a["stars"])
+                time("heard", d, a["time"] as? Double ?? 0)
+            }
             time("sent", d, start)
             Self.learn(a["spots"])
             time("synced", d, a["time"] as? Double ?? 0)
@@ -373,6 +382,25 @@ final class TVLink: ObservableObject {
             Watched.shared.merge(m, episode(o), .init(at: at, length: l, date: Date(timeIntervalSince1970: d / 1000)))
         }
         Watched.shared.save()
+    }
+
+    /// The own list, what was liked and what wasn't, and the favorites, with the time of every change.
+    private static func lists(_ since: Date) -> (votes: [[String: Any]], stars: [[String: Any]]) {
+        func ms(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970 * 1000) }
+        return (Taste.shared.since(since).filter { $0.match.tmdb != nil }.map { ["t": json($0.match), "v": $0.vote?.rawValue ?? "", "d": ms($0.date)] },
+                Favorites.shared.since(since).filter { $0.match.tmdb != nil }.map { ["t": json($0.match), "on": $0.on, "d": ms($0.date)] })
+    }
+    private static func learn(votes: Any?, stars: Any?) {
+        func date(_ o: [String: Any]) -> Date? { (o["d"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } }
+        Taste.shared.merge((votes as? [[String: Any]] ?? []).compactMap { o in
+            guard let m = match(o["t"]), let d = date(o) else { return nil }
+            let v = o["v"] as? String ?? ""
+            guard v.isEmpty || Taste.Vote(rawValue: v) != nil else { return nil }
+            return (match: m, vote: Taste.Vote(rawValue: v), date: d)
+        })
+        for o in stars as? [[String: Any]] ?? [] {
+            if let m = match(o["t"]), let d = date(o), let on = o["on"] as? Bool { Favorites.shared.merge(m, on: on, date: d) }
+        }
     }
 
     private static func json(_ s: Source) -> [String: Any] {

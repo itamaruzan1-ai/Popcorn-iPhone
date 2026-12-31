@@ -75,6 +75,19 @@ final class Watched: ObservableObject {
         if let e, let id = m.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
     }
 
+    /// From a backup. What is here and later stays.
+    func restore(_ old: [String: Entry]) {
+        for (id, e) in old {
+            guard var n = entries[id] else { entries[id] = e; continue }
+            for (k, s) in e.spots where s.date > n.spots[k]?.date ?? .distantPast { n.spots[k] = s }
+            n.minutes = max(n.minutes, e.minutes)
+            n.last = max(n.last, e.last)
+            entries[id] = n
+        }
+        changes += 1
+        save()
+    }
+
     func save() {
         stamp += 1
         if entries.count > 400 {

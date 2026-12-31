@@ -75,6 +75,10 @@ struct SettingsPage: View {
                 StyleSection(style: $style)
                 if Buzz.possible { Section { NavigationLink { BuzzPage() } label: { Label("רטט", systemImage: "iphone.radiowaves.left.and.right") } } }
                 Section {
+                    NavigationLink { AlertsPage() } label: { Label("התראות", systemImage: "bell") }
+                    NavigationLink { BackupPage() } label: { Label("גיבוי", systemImage: "externaldrive.badge.icloud") }
+                }
+                Section {
                     NavigationLink { TVPage() } label: {
                         HStack { Label("המכשירים שלי", systemImage: "ipad.and.iphone"); Spacer(); Text(link.others.isEmpty ? "" : "\(link.others.count)").foregroundStyle(.secondary) }
                     }

@@ -63,8 +63,8 @@ jobs:
           # nothing loads them, and they could stop the installation.
           if otool -L "$APP/Popcorn" | grep -q "@rpath"; then echo "error: a library is loaded from Frameworks"; exit 1; fi
           rm -rf "$APP/Frameworks"
-          codesign --force --sign - "$APP/PlugIns/PopcornWidget.appex"
-          codesign --force --sign - "$APP"
+          codesign --force --sign - --entitlements Widget/Widget.entitlements "$APP/PlugIns/PopcornWidget.appex"
+          codesign --force --sign - --entitlements App/App.entitlements "$APP"
           mkdir Payload
           cp -R "$APP" Payload/
           zip -qry Popcorn.ipa Payload

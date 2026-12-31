@@ -6,7 +6,13 @@ import WidgetKit
 
 @main
 struct PopcornWidgets: WidgetBundle {
-    var body: some Widget { TVLiveActivity() }
+    var body: some Widget {
+        TVLiveActivity()
+        GoingWidget()
+        TonightWidget()
+        SoonWidget()
+        RingWidget()
+    }
 }
 
 /// The same small remote as the one of the remote app.
