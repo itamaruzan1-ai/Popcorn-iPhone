@@ -76,7 +76,7 @@ struct SettingsPage: View {
                 if Buzz.possible { Section { NavigationLink { BuzzPage() } label: { Label("רטט", systemImage: "iphone.radiowaves.left.and.right") } } }
                 Section {
                     NavigationLink { AlertsPage() } label: { Label("התראות", systemImage: "bell") }
-                    NavigationLink { BackupPage() } label: { Label("גיבוי", systemImage: "externaldrive.badge.icloud") }
+                    NavigationLink { BackupPage() } label: { Label("גיבוי", systemImage: "externaldrive") }
                 }
                 Section {
                     NavigationLink { TVPage() } label: {

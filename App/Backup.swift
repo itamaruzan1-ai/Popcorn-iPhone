@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The lists, what was watched and where it stopped, and the choices. Not the addresses of the add-ons: they hold personal keys, and stay in the keychain only.
-/// One copy lies in the phone's keychain, where it can outlive the app, and one in a folder that the owner chose.
+/// One copy lies in the phone's keychain, where it can outlive the app, and one in the owner's Google Drive.
 struct Backup: Codable {
     struct Vote: Codable { let match: MediaMatch, vote: Taste.Vote?, date: Date }
     struct Star: Codable { let match: MediaMatch, on: Bool, date: Date }
@@ -34,7 +34,11 @@ struct Backup: Codable {
 
     /// Nothing here is lost: the two are joined, and of each title the later counts.
     @MainActor func restore(choices mine: Bool) {
-        for (k, v) in last where k.hasPrefix("lastEpisode.") && (UserDefaults.standard.string(forKey: k) == nil) { UserDefaults.standard.set(v, forKey: k) }
+        for (k, v) in last where k.hasPrefix("lastEpisode.") {
+            // Another device may have gone further since.
+            let id = "series:" + k.dropFirst(12), here = Watched.shared.entries[id]?.last ?? .distantPast, there = watched[id]?.last ?? .distantPast
+            if there > here || UserDefaults.standard.string(forKey: k) == nil { UserDefaults.standard.set(v, forKey: k) }
+        }
         Taste.shared.merge(votes.map { (match: $0.match, vote: $0.vote, date: $0.date) })
         for s in stars { Favorites.shared.merge(s.match, on: s.on, date: s.date) }
         RecentTitles.shared.bring(recent, gone: gone)
@@ -76,42 +80,33 @@ struct Backup: Codable {
     }
 
     enum Trouble: LocalizedError {
-        case unreadable, folder
-        var errorDescription: String? { self == .unreadable ? "זה לא קובץ גיבוי של פופקורן." : "אין גישה לתיקייה. צריך לבחור אותה שוב." }
-    }
-    @MainActor static var name: String { "Popcorn \(Pad.on ? "iPad" : "iPhone").popcornbackup" }
-
-    @MainActor static var folder: URL? {
-        guard let d = UserDefaults.standard.data(forKey: "backup.folder") else { return nil }
-        var stale = false
-        return try? URL(resolvingBookmarkData: d, bookmarkDataIsStale: &stale)
+        case unreadable
+        var errorDescription: String? { "זה לא קובץ גיבוי של פופקורן." }
     }
 
-    /// `all`: also to the folder, now. Otherwise the folder gets it once in half a day.
+    /// `all`: also to Google Drive, now. Otherwise it gets there once in six hours.
     @MainActor static func save(all: Bool = false) async throws {
         let b = now()
-        guard !b.empty, let d = b.packed() else { return }
-        toPhone(d)
+        if !b.empty, let d = b.packed() { toPhone(d) }
         let u = UserDefaults.standard, last = u.object(forKey: "backup.date") as? Date ?? .distantPast
-        guard u.data(forKey: "backup.folder") != nil, all || Date().timeIntervalSince(last) > 12 * 3600 else { return }
-        guard let folder else { throw Trouble.folder }
-        let file = folder.appendingPathComponent(name)
-        try await Task.detached {
-            let open = folder.startAccessingSecurityScopedResource()
-            defer { if open { folder.stopAccessingSecurityScopedResource() } }
-            do { try d.write(to: file, options: .atomic) } catch { throw Trouble.folder }
-        }.value
+        guard Drive.ready, Drive.shared.on, all || Date().timeIntervalSince(last) > 6 * 3600 else { return }
+        try await Drive.shared.exchange { old in
+            if !old.isEmpty {
+                // A file that can't be read, perhaps of a newer version, is not written over.
+                guard let there = Backup.open(old) else { throw Trouble.unreadable }
+                there.restore(choices: false)
+            }
+            let mine = now()
+            return mine.empty ? nil : mine.packed()
+        }
         u.set(Date(), forKey: "backup.date")
     }
 
-    /// A folder for the copies. One that is there already is taken in first, so that a new installation doesn't write over it.
-    @MainActor static func choose(_ folder: URL) async throws {
-        let open = folder.startAccessingSecurityScopedResource()
-        defer { if open { folder.stopAccessingSecurityScopedResource() } }
-        guard let mark = try? folder.bookmarkData() else { throw Trouble.folder }
-        if let d = try? Data(contentsOf: folder.appendingPathComponent(name)), let old = Backup.open(d) { old.restore(choices: false) }
-        UserDefaults.standard.set(mark, forKey: "backup.folder")
-        try await save(all: true)
+    /// A file to send by hand, to Drive or anywhere.
+    @MainActor static func export() -> URL? {
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent(Drive.file)
+        guard let d = now().packed(), (try? d.write(to: u, options: .atomic)) != nil else { return nil }
+        return u
     }
     @MainActor static func read(_ file: URL) throws {
         let open = file.startAccessingSecurityScopedResource()
@@ -122,46 +117,55 @@ struct Backup: Codable {
 }
 
 struct BackupPage: View {
-    @AppStorage("backup.folder") private var mark: Data?
+    @ObservedObject private var drive = Drive.shared
     @State private var date = UserDefaults.standard.object(forKey: "backup.date") as? Date
+    @State private var file: URL?
     @State private var picking = false
-    @State private var folder = true            // or a file to bring back
+    @State private var busy = false
     @State private var said: String?
     @State private var good = true
 
     var body: some View {
         Form {
-            Section {
-                Button(mark == nil ? "לבחור תיקייה לגיבוי" : "להחליף תיקייה") { folder = true; picking = true }
-                if mark != nil {
-                    LabeledContent("תיקייה", value: Backup.folder?.lastPathComponent ?? "לא נמצאה")
-                    if let date { LabeledContent("גובה", value: date.formatted(.relative(presentation: .named).locale(Locale(identifier: "he")))) }
-                    Button("לגבות עכשיו") { run("הגיבוי נשמר") { try await Backup.save(all: true) } }
-                    Button("להפסיק לגבות לתיקייה", role: .destructive) { mark = nil }
+            if Drive.ready {
+                Section {
+                    if drive.on {
+                        LabeledContent("גוגל דרייב", value: date.map { "גובה " + $0.formatted(.relative(presentation: .named).locale(Locale(identifier: "he"))) } ?? "מחובר")
+                        Button("לגבות עכשיו") { run("הגיבוי נשמר בגוגל דרייב") { try await Backup.save(all: true) } }
+                        Button("ניתוק מגוגל", role: .destructive) { drive.signOut() }
+                    } else {
+                        Button("להתחבר לגוגל דרייב") { run("מחובר. הגיבוי נשמר.") { try await drive.signIn(); try await Backup.save(all: true) } }
+                    }
+                } footer: {
+                    Text("פופקורן שומר שם קובץ אחד לבד, ורואה רק אותו. אייפון ואייפד שמחוברים לאותו חשבון ממשיכים מאותו גיבוי. אם כבר יש שם גיבוי, הוא מצטרף למה שיש כאן.")
                 }
-            } header: { Text("גיבוי לקבצים") } footer: {
-                Text("כדאי תיקייה ב-iCloud Drive. מאז פופקורן שומר שם עותק לבד, פעם בחצי יום לכל היותר.")
             }
             Section {
-                Button("לשחזר מקובץ") { folder = false; picking = true }
-            } footer: {
-                Text("נשמרים: הרשימה שלי, המועדפים, מה שאהבת, מה שראית ואיפה עצרת, וההגדרות. מה שכבר נמצא כאן לא נמחק.\n\nהקישורים של התוספים לא נכנסים לקובץ, כי יש בהם מפתחות אישיים.\n\nעותק נוסף נשמר במחזיק המפתחות של המכשיר. אם פופקורן נמחק והותקן שוב, הוא מנסה לשחזר ממנו לבד. אם האפליקציה נחתמה בתעודה אחרת, רק הקובץ יעזור.")
+                if let file { ShareLink(item: file) { Text("לשמור קובץ בדרייב") } }
+                Button("לשחזר מקובץ") { picking = true }
+            } header: { Text("ידני") } footer: {
+                Text("נשמרים: הרשימה שלי, המועדפים, מה שאהבת, מה שראית ואיפה עצרת, וההגדרות. מה שכבר נמצא כאן לא נמחק.\n\nהקישורים של התוספים לא נכנסים לגיבוי, כי יש בהם מפתחות אישיים.")
             }
-            if let said { Section { Text(said).foregroundStyle(good ? Color.green : .red) } }
+            if busy { Section { ProgressView().frame(maxWidth: .infinity) } } else if let said { Section { Text(said).foregroundStyle(good ? Color.green : .red) } }
         }
+        .disabled(busy)
         .navigationTitle("גיבוי")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(isPresented: $picking, allowedContentTypes: folder ? [.folder] : [.item]) { r in
+        .onAppear { file = Backup.export() }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
             guard let u = try? r.get() else { return }
-            if folder { run("הגיבוי נשמר") { try await Backup.choose(u) } } else { run("שוחזר") { try Backup.read(u) } }
+            run("שוחזר") { try Backup.read(u) }
         }
     }
 
     private func run(_ done: String, _ work: @escaping @MainActor () async throws -> Void) {
         said = nil
+        busy = true
         Task { @MainActor in
             do { try await work(); good = true; said = done } catch { good = false; said = error.localizedDescription }
+            busy = false
             date = UserDefaults.standard.object(forKey: "backup.date") as? Date
+            file = Backup.export()
         }
     }
 }
