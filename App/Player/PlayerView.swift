@@ -1215,6 +1215,10 @@ private struct SoundMenu: View {
             let voices = model.voices
             if voices.isEmpty { Text("אין מידע על פסי הקול").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(20) }
             ForEach(voices) { v in MenuRow(name: v.name, more: v.more, on: v.on) { if !v.on { v.pick() } } }
+            if model.mayBeForeign {
+                MenuLine()
+                MenuRow(name: "שומעים שפה אחרת?", more: "מעבר למקור אחר, וזה לא ייבחר שוב לבד") { model.heardForeign() }
+            }
         }
     }
 }

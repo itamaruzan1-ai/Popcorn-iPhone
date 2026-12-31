@@ -322,7 +322,9 @@ final class PlayerModel: ObservableObject {
         if dub, first != "he" {
             out.append(Voice(id: "original", name: own, more: mixed ? (first.isEmpty ? "" : best(first)?.format ?? "") : (undubbed?.facts.quality).map { "וידאו \($0)" } ?? "", on: false) { [weak self] in self?.voice = nil; self?.playUndubbed() })
         } else if let t = best(first) ?? all.first(where: { Self.unsaid.contains($0.language) }) {
-            out.append(Voice(id: "original", name: own, more: t.format, on: t.on) { [weak self] in self?.speak(t, nil) })
+            // The file itself doesn't say what it speaks. Then it is not promised.
+            let said = !Self.unsaid.contains(t.language) || first.isEmpty
+            out.append(Voice(id: "original", name: said ? own : Language.name(first) + " (כנראה)", more: said ? t.format : [t.format, "השפה לא רשומה בקובץ"].filter { !$0.isEmpty }.joined(separator: " · "), on: t.on) { [weak self] in self?.speak(t, nil) })
         }
         // Dubbed to Hebrew: inside this very file, or in one of its own.
         if first != "he" {
@@ -342,6 +344,23 @@ final class PlayerModel: ObservableObject {
         }
         return out
     }
+    /// Files that say nothing of their language, or say it wrong, and were heard to speak another one.
+    private static var wrongSound = Set(UserDefaults.standard.stringArray(forKey: "wrongSound") ?? [])
+    private static func mark(of s: Source) -> String { s.hash ?? s.file + "|\(s.bytes ?? 0)" }
+    var mayBeForeign: Bool { source != nil && !isDubbed && !original.isEmpty }
+    /// "This isn't the language it says": never again by itself, and now the next one, from the same minute.
+    func heardForeign() {
+        guard mayBeForeign, let s = source else { return }
+        Self.wrongSound.insert(Self.mark(of: s))
+        UserDefaults.standard.set(Array(Self.wrongSound.suffix(400)), forKey: "wrongSound")
+        failed.insert(s.id)
+        let plan = Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: .auto, israeli: israeli, tv: isTV, hand: nil)
+        plan.forEach(check)
+        guard let n = plan.lazy.compactMap({ self.pick($0, dubs: false) }).first else { return say("לא נמצא מקור אחר ב\(Language.name(original)). אפשר לבחור ב\"מקורות\"") }
+        take(n)
+        way = "עובר למקור אחר ב\(Language.name(original))…"
+    }
+
     private func speak(_ t: Track, _ l: String?) {
         voice = l
         pick(t)
@@ -496,6 +515,7 @@ final class PlayerModel: ObservableObject {
     private func wanted(_ s: Source) -> Bool { s.facts.dub && (hand?.dub == true || (Prefs.smart && RuleBook.shared[match] == .dub)) }
     /// Its own text says that it has only another language.
     private func otherSound(_ s: Source) -> Bool {
+        if !original.isEmpty, Self.wrongSound.contains(Self.mark(of: s)) { return true }       // the owner heard it
         Prefs.original && !wanted(s) && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
     }
 

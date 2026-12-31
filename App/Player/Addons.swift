@@ -102,7 +102,7 @@ struct Source: Identifiable, Equatable {
         }
         private static let flags = ["🇷🇺": "ru", "🇬🇧": "en", "🇺🇸": "en", "🇦🇺": "en", "🇨🇦": "en", "🇫🇷": "fr", "🇮🇹": "it", "🇪🇸": "es", "🇲🇽": "es", "🇩🇪": "de", "🇵🇱": "pl", "🇧🇷": "pt", "🇵🇹": "pt",
                                     "🇮🇳": "hi", "🇺🇦": "uk", "🇮🇱": "he", "🇯🇵": "ja", "🇰🇷": "ko", "🇨🇳": "zh", "🇹🇼": "zh", "🇹🇷": "tr", "🇸🇦": "ar", "🇨🇿": "cs", "🇭🇺": "hu"]
-        private static let words = ["russian|rus": "ru", "english|eng": "en", "french|truefrench|vff|vfq|vostfr": "fr", "italian|ita": "it", "spanish|castellano|latino|esp": "es", "german|ger": "de",
+        private static let words = ["russian|rus|1x ?bet|lost ?film|hd ?rezka|rezka|new ?studio|ru ?dub|jaskier|alex ?film|cold ?film|baibako|kubik v kube|red ?head ?sound|le-?production|tvshows ?studio|idea ?film|kerob|mvo|dvo|megapeer|rutor|rutracker|kinozal|nnm-?club|selezen|seriya|d[ab] rus|dub ?rus": "ru", "english|eng": "en", "french|truefrench|vff|vfq|vostfr": "fr", "italian|ita": "it", "spanish|castellano|latino|esp": "es", "german|ger": "de",
                                     "polish|dubbing pl|lektor": "pl", "hindi|tamil|telugu": "hi", "ukrainian|ukr": "uk", "hebrew|heb": "he", "japanese|jpn": "ja", "korean|kor": "ko", "turkish|tur": "tr", "portuguese|dublado": "pt"]
         var quality: String? { lines == 0 ? nil : lines == 2160 ? "4K" : "\(lines)p" }
     }

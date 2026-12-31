@@ -248,12 +248,14 @@ struct WaitingShow: View {
             }
             .padding(.top, wide ? 22 : 62)
             Spacer()
+            // Lying down the words reach the bottom, so the way to the sources is in the corner.
             HStack(spacing: 10) {
                 if trouble != nil {
                     small("ניסיון נוסף") { model.again() }
                     if !model.sources.isEmpty { small("מקורות", choose) }
                     small("פתיחה ב-Nuvio") { Handoff.shared.toPhone(model.match, episode: model.episode) }
                 } else if !model.sources.isEmpty { small("בחירת מקור", choose) }
+                if wide, trouble == nil { Spacer(minLength: 0) }
             }
             .environment(\.layoutDirection, .rightToLeft)
             .padding(.bottom, wide ? 20 : 46)
