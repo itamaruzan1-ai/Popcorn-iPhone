@@ -11,6 +11,7 @@ struct SettingsPage: View {
     @AppStorage("subtitleLanguage") private var language = "he"
     @AppStorage("autoSource") private var auto = true
     @AppStorage("mostLines") private var most = 2160
+    @AppStorage(HomeLook.key) private var look = HomeLook.full
     @AppStorage("mostLinesMobile") private var mobile = 1080
     @AppStorage("jump") private var jump = 10
     @AppStorage("autoNext") private var next = true
@@ -53,6 +54,9 @@ struct SettingsPage: View {
                     HStack { Text("תוספים"); Spacer(); if store.addons.count > 1 { EditButton().font(.footnote) } }
                 } footer: {
                     Text("התוסף הראשון ברשימה קודם לאחרים. הקישורים נשמרים רק במחזיק המפתחות של האייפון הזה.")
+                }
+                Section("מסך הבית") {
+                    Picker("פתיחה", selection: $look) { ForEach(HomeLook.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
                 }
                 Section("מקורות") {
                     Toggle("לבחור מקור לבד", isOn: $auto)

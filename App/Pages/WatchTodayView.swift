@@ -850,6 +850,10 @@ private struct DiscoverView: View {
     @ObservedObject private var taste = Taste.shared
     @AppStorage("filterOrder") private var order = ""
     @AppStorage("filterHidden") private var hiddenFilters = ""
+    @AppStorage(HomeLook.key) private var look = HomeLook.full
+    @State private var above: CGFloat = 0
+    @State private var room = CGSize.zero
+    private var wide: Bool { home && look == .full && room.width > 0 }
     @Namespace private var pill
     @State private var hot: [Candidate] = []
     @State private var front: String?
@@ -888,9 +892,14 @@ private struct DiscoverView: View {
             if !home { chips.padding(.vertical, 8).transition(.opacity) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
+                    if wide {
+                        Hero(items: leaders, front: $front, above: above + 10, size: room, open: open, play: play).id("hero" + kind.rawValue)
+                        begun
+                    } else {
                     Showcase(title: home ? (kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום") : filter == .israeli && kind == .series ? "חמים עכשיו" : "\(filter.title) – המובילים",
                              items: leaders, front: $front, open: open, play: play)
                         .id("show" + filter.rawValue)
+                    }
                     if home {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("שירותי הסטרימינג").font(.title3.bold()).padding(.horizontal, 20)
@@ -930,6 +939,7 @@ private struct DiscoverView: View {
             .scrollIndicators(.hidden)
             .sharpScrollEdges()
         }
+        .onGeometryChange(for: [CGFloat].self) { [$0.safeAreaInsets.top, $0.size.width, $0.size.height] } action: { v in above = v[0]; room = CGSize(width: v[1], height: v[2]) }
         .background { Ambient(url: (leaders.first { $0.id == front } ?? leaders.first)?.match.poster) }
         .task {
             await leadersOfToday()
@@ -1091,13 +1101,20 @@ private struct DiscoverView: View {
             }
             .padding(.horizontal, 20)
         }
-        ForEach(rows(mine)) { r in
+        ForEach(rows(mine).filter { !wide || $0.shelf != "continue" }) { r in
             if r.shelf == "continue" || r.shelf == "athome" {
                 WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: r.shelf == "continue" ? taste.progress($0) : nil) }, big: r.shelf == "athome", drop: dropping(r), open: open, play: play)
             } else {
                 RailRow(id: r.id, title: r.title, items: r.items, logo: r.logo, symbol: r.shelf == "you" ? "hand.thumbsup.fill" : nil, places: r.places,
                         labels: r.shelf == "soon" ? r.lines : [:], drop: dropping(r), open: open, play: play)
             }
+        }
+    }
+
+    /// Under the large picture comes what was begun already.
+    @ViewBuilder private var begun: some View {
+        if let r = rows([]).first(where: { $0.shelf == "continue" }) {
+            WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: taste.progress($0)) }, drop: dropping(r), open: open, play: play)
         }
     }
 
