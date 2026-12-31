@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import Translation
 
 /// Opens the player over everything.
 @MainActor
@@ -117,8 +118,10 @@ struct PlayerPage: View {
     @State private var before = 1.0             // the speed before a long press
 
     @State private var fastLocked = false
+    @State private var presses = 0
+    @State private var turnsBefore: UIInterfaceOrientationMask?      // which ways the film could turn before the screen was locked
     @State private var press: LongPress?        // the way down to the lock
-    struct LongPress { let at: CGPoint; var high: CGFloat = 0; var pull: CGFloat = 0; var shut = false }
+    struct LongPress { let at: CGPoint; var high: CGFloat = 0; var pull: CGFloat = 0; var shut = false; var freeing = false; var calm = false }
     @State private var beside = false           // there is room for a panel next to the picture
     /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
     private var card: Panel? { beside && sheet == .sources ? sheet : nil }
@@ -189,6 +192,18 @@ struct PlayerPage: View {
         .onChange(of: model.wordsHere) { _, _ in tellWords() }
         .onChange(of: curtain) { _, on in if !on { tellWords() } }
         .onChange(of: model.closing) { _, on in if on { leave() } }
+        .onChange(of: locked) { _, on in
+            if on {
+                turnsBefore = PopcornDelegate.turns
+                switch UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.interfaceOrientation {
+                case .landscapeLeft: PopcornDelegate.hold(.landscapeLeft)
+                case .landscapeRight: PopcornDelegate.hold(.landscapeRight)
+                case .portraitUpsideDown: PopcornDelegate.hold(.portraitUpsideDown)
+                default: PopcornDelegate.hold(.portrait)
+                }
+            } else if let t = turnsBefore { turnsBefore = nil; PopcornDelegate.hold(t) }
+        }
+        .translationTask(model.translation) { session in await model.translate(with: session) }
         .onChange(of: model.paused) { _, on in if on { withAnimation { shown = true } } else { rest() } }
         .onChange(of: model.stage) { _, s in
             if s == .choosing { sheet = .sources }
@@ -370,6 +385,7 @@ struct PlayerPage: View {
     private func leave() {
         if let light { UIScreen.main.brightness = light }
         model.close()
+        if Pad.on { PopcornDelegate.hold(.all) }
         PopcornDelegate.turn(.portrait)
         dismiss()
     }
@@ -397,10 +413,8 @@ struct PlayerPage: View {
         if case .hold(nil) = m {
             guard fast else { return }
             fast = false
-            if !fastLocked {
-                model.rate = before
-                withAnimation(.easeOut(duration: 0.22)) { press = nil }
-            }
+            if !fastLocked, press?.freeing != true { model.rate = before }
+            if press?.shut != true { withAnimation(.easeOut(duration: 0.22)) { press = nil } }
             return
         }
         if case .dropped = m {
@@ -414,25 +428,38 @@ struct PlayerPage: View {
         case .twice(let x):
             if x < 0.35 { hop(-1) } else if x > 0.65 { hop(1) } else { Haptics.click(); model.toggle() }
         case .hold(let at?):
-            guard !model.paused, hand == nil, !fastLocked else { return }
-            before = model.rate
+            guard !model.paused, hand == nil else { return }
             fast = true
-            model.rate = 2
+            if !fastLocked {
+                before = model.rate
+                model.rate = 2
+            }
             Buzz.shared.play(.hold)
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { press = LongPress(at: at) }
+            presses += 1
+            let mine = presses
+            // Locked already: the same way, up this time, sets it free.
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { press = LongPress(at: at, freeing: fastLocked) }
+            // Whoever only wants to run through a scene isn't disturbed: the dots leave, and come back when the finger goes toward the lock.
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if mine == presses, let p = press, !p.shut, p.pull < Self.dot { withAnimation(.easeOut(duration: 0.45)) { press?.calm = true } }
+            }
         case .slide(let by):
             // Held and pulled down: it stays at double speed also without the finger. To the side: slower or faster.
-            guard fast, !fastLocked else { return }
+            guard fast, press?.shut != true else { return }
             // Only how far down it goes counts, wherever on the screen it is: from the highest place it was at, so that going up first costs nothing.
             guard let p = press else { return }
-            let high = min(p.high, by.y), way = Self.way(p.at.y + high, size), was = p.pull
-            let pull = min(1, max(0, (by.y - high - 4) / way))
+            // On the way up it is counted from the lowest place.
+            let high = p.freeing ? max(p.high, by.y) : min(p.high, by.y), was = p.pull
+            let way = p.freeing ? min(78, max(28, p.at.y + high - 30)) : Self.way(p.at.y + high, size)
+            let pull = min(1, max(0, ((p.freeing ? high - by.y : by.y - high) - 4) / way))
             withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) { press?.high = high; press?.pull = pull }
+            if p.calm, pull >= Self.dot { withAnimation(.easeOut(duration: 0.18)) { press?.calm = false } }
             // A small tick at every dot.
             if pull < 1, Int(pull * 6) != Int(was * 6) { Buzz.shared.play(.notch(pull)) }
             if pull >= 1 {
-                model.rate = 2
-                fastLocked = true
+                fastLocked = !p.freeing
+                model.rate = p.freeing ? before : 2
                 Buzz.shared.play(.lock)
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.5)) { press?.shut = true }
                 // One sees it close, and then only the small sign is left.
@@ -442,7 +469,7 @@ struct PlayerPage: View {
                 }
                 return
             }
-            guard pull < 0.2, abs(by.x) > 50, abs(by.x) > abs(by.y) * 2 else { return }
+            guard !p.freeing, pull < 0.2, abs(by.x) > 50, abs(by.x) > abs(by.y) * 2 else { return }
             let v = min(4, max(0.5, 2 + (by.x / 45).rounded() * 0.25))
             if v != model.rate { Buzz.shared.play(.notch(0.4)); model.rate = v }
         case .pinch(let on):
@@ -453,6 +480,7 @@ struct PlayerPage: View {
     }
 
     /// How far the finger goes until it locks: a short pull of the thumb, and still shorter near the bottom of the screen, so it always gets there.
+    private static let dot: CGFloat = 1 / 6
     private static func way(_ y: CGFloat, _ size: CGSize) -> CGFloat { min(78, max(28, size.height - y - 30)) }
 
     private func hop(_ sign: Double) {
@@ -741,7 +769,8 @@ private struct FastTrack: View {
         GeometryReader { g in
             // Beside the finger, toward the middle, so the hand never lies on it.
             let x = min(g.size.width - 34, max(34, press.at.x + (press.at.x > g.size.width / 2 ? -58 : 58)))
-            let long: CGFloat = 126, top = min(press.at.y + 14, g.size.height - long - 44)
+            let long: CGFloat = 126, up = press.freeing, top = up ? max(press.at.y - 14, long + 44) : min(press.at.y + 14, g.size.height - long - 44), way: CGFloat = up ? -1 : 1
+            let quiet = press.shut || press.calm
             ZStack {
                 Text("×\(rate.formatted())").font(.system(size: 21, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(.white)
                     .contentTransition(.numericText())
@@ -758,25 +787,26 @@ private struct FastTrack: View {
                                 .frame(width: 6, height: 6)
                                 .scaleEffect(passed ? 1.2 : 1 + 0.25 * near)
                                 .shadow(color: .black.opacity(0.45), radius: 2)
-                                .position(x: x, y: top + place * (long - 26))
+                                .position(x: x, y: top + way * place * (long - 26))
                         }
                     }
                 }
-                .opacity(press.shut ? 0 : 1)
+                .opacity(quiet ? 0 : 1)
                 // What the finger pulls, wherever the finger itself is: a drop of light with its trail, down to the lock.
-                Capsule().fill(LinearGradient(colors: [.white.opacity(0.05), .white.opacity(0.85)], startPoint: .top, endPoint: .bottom))
+                Capsule().fill(LinearGradient(colors: [.white.opacity(0.05), .white.opacity(0.85)], startPoint: up ? .bottom : .top, endPoint: up ? .top : .bottom))
                     .frame(width: 6, height: max(6, press.pull * long))
-                    .position(x: x, y: top + press.pull * long / 2)
-                    .opacity(press.shut ? 0 : 1)
+                    .position(x: x, y: top + way * press.pull * long / 2)
+                    .opacity(quiet ? 0 : 1)
                 Circle().fill(.white).frame(width: 20, height: 20).shadow(color: .white.opacity(0.7), radius: 7)
                     .scaleEffect(press.shut ? 0.2 : 1 + 0.15 * press.pull)
-                    .position(x: x, y: top + press.pull * long)
-                    .opacity(press.shut ? 0 : 1)
-                Image(systemName: press.shut ? "lock.fill" : "lock.open.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    .position(x: x, y: top + way * press.pull * long)
+                    .opacity(quiet ? 0 : 1)
+                Image(systemName: press.shut != up ? "lock.fill" : "lock.open.fill").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 44, height: 44).bubble(Circle())
                     .scaleEffect(press.shut ? 1.32 : 0.82 + 0.38 * press.pull)
-                    .position(x: x, y: top + long)
+                    .position(x: x, y: top + way * long)
+                    .opacity(press.calm ? 0 : 1)
             }
         }
         .allowsHitTesting(false)
@@ -1377,6 +1407,9 @@ private struct WordsMenu: View {
             MenuRow(name: count == 1 ? name : "\(name) \(before + i + 1)", more: [s.addon, WordsFit.made(s.release ?? s.name)].compactMap { $0 }.joined(separator: " · "),
                     on: model.picked == s, tag: s.id == model.advised && !whole ? "מומלץ" : nil) { model.pick(s) }
         }
+        if model.canTranslate {
+            MenuRow(name: "תרגום לעברית", more: model.translating.map { "מתרגם… \(Int($0 * 100))%" } ?? "אוטומטי, מתוך האנגלית", on: false) { model.translate() }
+        }
         if !model.vetted, count < 12 {
             HStack(spacing: 9) {
                 ProgressView().controlSize(.small).tint(.white)
@@ -1584,10 +1617,10 @@ private struct SourcesPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 ForEach([s.facts.dub ? "מדובב" : nil, s.facts.quality, s.facts.imax ? "IMAX" : nil, s.facts.hdr, s.facts.codec, s.facts.sound].compactMap { $0 }, id: \.self) { t in
-                    Text(t).font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 3).background(Capsule().fill(.white.opacity(0.14)))
+                    Text(t).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.65).padding(.horizontal, 6).padding(.vertical, 3).background(Capsule().fill(.white.opacity(0.14)))
                 }
                 Spacer(minLength: 0)
-                if let z = s.sizeText { Text(z).font(.caption).foregroundStyle(Color.secondary) }
+                if let z = s.sizeText { Text(z).font(.caption).lineLimit(1).fixedSize().foregroundStyle(Color.secondary) }
                 if model.source == s { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
             }
             Text(s.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)

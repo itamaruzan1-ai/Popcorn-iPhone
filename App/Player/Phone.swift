@@ -94,6 +94,15 @@ final class PopcornDelegate: NSObject, UIApplicationDelegate {
     @MainActor static var turns: UIInterfaceOrientationMask = Pad.on ? .all : .portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.turns }
 
+    /// Only these from now on, also on an iPad; nothing turns by it.
+    @MainActor static func hold(_ to: UIInterfaceOrientationMask) {
+        turns = to
+        for w in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows) {
+            var c = w.rootViewController
+            while let v = c { v.setNeedsUpdateOfSupportedInterfaceOrientations(); c = v.presentedViewController }
+        }
+    }
+
     @MainActor static func turn(_ to: UIInterfaceOrientationMask, now: UIInterfaceOrientationMask? = nil) {
         guard !Pad.on else { return }          // an iPad is turned by hand, and every page fits both ways
         turns = to

@@ -445,7 +445,7 @@ final class FramePress: @unchecked Sendable {
         guard !words.isEmpty, let i = picture(), let c = CGContext(data: CVPixelBufferGetBaseAddress(b), width: w, height: h, bitsPerComponent: 8,
                                                                  bytesPerRow: CVPixelBufferGetBytesPerRow(b), space: CGColorSpaceCreateDeviceRGB(),
                                                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
-        c.draw(i, in: CGRect(x: (w - i.width) / 2, y: Int(Double(h) * 0.04), width: i.width, height: i.height))
+        c.draw(i, in: CGRect(x: (w - i.width) / 2, y: Int(Double(h) * 0.065), width: i.width, height: i.height))
     }
 
     /// Drawn once for as long as they stay.

@@ -435,9 +435,14 @@ private final class MPVCore: @unchecked Sendable {
         queue.async {
             guard let m = self.mpv, on != self.apart else { return then(false) }
             if on {
+                // At double speed there are twice as many pictures, and here the processor makes them: it couldn't keep up, and the film crawled.
+                // Every second one is enough for the small window, and whatever is late is left out.
+                let hurried = (Double(self.text(m, "speed") ?? "") ?? 1) > 1.2
+                mpv_set_property_string(m, "framedrop", "decoder+vo")
+                mpv_set_property_string(m, "vd-lavc-skipframe", hurried ? "nonref" : "default")
                 var s = FramePress.Shape()
                 if let w = Double(self.text(m, "video-params/dw") ?? ""), let h = Double(self.text(m, "video-params/dh") ?? ""), w > 0, h > 0 {
-                    let k = min(1, 960 / max(w, h))
+                    let k = min(1, (hurried ? 640 : 960) / max(w, h))
                     s.width = max(2, Int(w * k) / 2 * 2)
                     s.height = max(2, Int(h * k) / 2 * 2)
                 }
@@ -455,6 +460,8 @@ private final class MPVCore: @unchecked Sendable {
             } else {
                 self.apart = false
                 self.plain()
+                mpv_set_property_string(m, "framedrop", "vo")
+                mpv_set_property_string(m, "vd-lavc-skipframe", "default")
                 mpv_set_property_string(m, "hwdec", "videotoolbox")
                 mpv_set_property_string(m, "vo", "gpu-next")
                 self.mend()
@@ -566,6 +573,8 @@ final class MPVEngine: PlayerEngine {
         switch e {
         case .time(let t):
             now.time = t
+            // The bar of the window counts at ordinary speed by itself.
+            if floater.open, pace != 1, Date().timeIntervalSince(told) > 3 { told = Date(); floater.refresh() }
             // Now and then again: after another source, or whatever emptied the layer.
             // At the very beginning the shape may not be known yet; then again in a moment, not in twenty seconds.
             if !floater.on, !floater.ready, Date().timeIntervalSince(primed) > 20, Date().timeIntervalSince(asked) > 0.5 {
@@ -742,7 +751,8 @@ final class MPVEngine: PlayerEngine {
     func pause() { core?.set("pause", "yes") }
     func seek(_ t: Double) { now.time = t; floater.refresh(); core?.command(["seek", String(format: "%.2f", t), "absolute+exact"]) }
     func patient(_ s: Double) { core?.patient(s) }
-    func speed(_ v: Double) { core?.set("speed", "\(v)") }
+    private var pace = 1.0, told = Date.distantPast
+    func speed(_ v: Double) { pace = v; core?.set("speed", "\(v)") }
     func pick(_ t: Track?, kind: Track.Kind) { core?.set(kind == .audio ? "aid" : "sid", t?.id ?? "no") }
     func fill(_ on: Bool) { filled = on; if !floater.on { core?.set("panscan", on ? "1.0" : "0.0") } }
     func subtitles(_ s: SubtitleStyle, delay: Double) {

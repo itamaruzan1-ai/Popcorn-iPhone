@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import SwiftUI
+import Translation
 
 /// The owner's choices for the player.
 enum Prefs {
@@ -133,6 +134,7 @@ final class PlayerModel: ObservableObject {
     private var calm = Date.distantPast         // until then nothing is changed again only because it is slow
     private var waits = 0                       // how many times a slow start got more time
     private var words: Task<Void, Never>?
+    private var rematch: OuterSubtitle?         // what was shown over the source before this one
     private var chosenWords = false             // by hand: nothing is chosen instead
     @Published private(set) var broken: [String: String] = [:]      // files of words that didn't open, and why
     private var lastNotice = -1.0
@@ -191,6 +193,9 @@ final class PlayerModel: ObservableObject {
         next = nil
         chosenWords = false
         broken = [:]
+        rematch = nil
+        translating = nil
+        toTranslate = nil
         lines = []
         byHand = false
         synced = false
@@ -731,7 +736,12 @@ final class PlayerModel: ObservableObject {
     // MARK: playing
 
     func play(_ s: Source, from: Double? = nil, chosen: Bool = false) {
-        if source != s { tried += 1; waits = 0 }
+        if source != s {
+            // The same film in another file has other times. The words are chosen again by the name of this one, unless there were none on purpose.
+            if source != nil, let p = picked { rematch = p } else if chosenWords, tracks.contains(where: { $0.kind == .subtitle && $0.on }) { chosenWords = false }
+            tried += 1
+            waits = 0
+        }
         doubting?.cancel()
         doubting = nil
         way = nil
@@ -789,9 +799,21 @@ final class PlayerModel: ObservableObject {
         words = Task {
             let list = await AddonStore.shared.subtitles(type: type, ids: ids, for: s)
             guard !Task.isCancelled else { return }
-            outer = list
+            outer = outer.filter { $0.url.scheme == Self.made } + list
             asked = true
-            choose()
+            if let old = rematch {
+                rematch = nil
+                chosenWords = false
+                byHand = false
+                synced = false
+                delay = 0
+                compared = 0
+                timeline = nil
+                let l = tongue(old).isEmpty ? mine : tongue(old)
+                searching?.cancel()
+                own(nil)
+                if ranked(l).isEmpty { own(old) } else { find(l) { [weak self] in self?.own(old) } }
+            } else { choose() }
             vet()
         }
     }
@@ -1291,6 +1313,87 @@ final class PlayerModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: Hebrew where there is none
+
+    /// Set: the page asks the phone's own translator, which works on the phone itself.
+    @Published private(set) var translation: TranslationSession.Configuration?
+    @Published private(set) var translating: Double?        // how much of it is done
+    private var toTranslate: (s: OuterSubtitle, cues: [Cue])?
+    private static let made = "popcorn-words"
+    var canTranslate: Bool {
+        mine == "he" && vetted && !outer.contains { $0.url.scheme == Self.made } && !ranked("en").isEmpty
+            && !ranked("he").contains { files[$0.id] != nil } && !tracks.contains { $0.kind == .subtitle && tongue($0) == "he" && !$0.partial }
+    }
+    func translate() {
+        guard translating == nil else { return }
+        translating = 0
+        Task {
+            let from = Locale.Language(identifier: "en"), to = Locale.Language(identifier: "he")
+            guard await LanguageAvailability().status(from: from, to: to) != .unsupported else {
+                translating = nil
+                return say("התרגום לעברית של אפל מגיע עם iOS 27")
+            }
+            // The one that is on the screen, or the one that fits this file best.
+            var all = ranked("en")
+            if let p = picked, let i = all.firstIndex(of: p) { all.insert(all.remove(at: i), at: 0) }
+            for s in all.prefix(6) {
+                guard let c = await read(s), tongue(s) == "en" else { continue }
+                toTranslate = (s, c)
+                if translation == nil { translation = .init(source: from, target: to) } else { translation?.invalidate() }
+                return
+            }
+            translating = nil
+            say("לא נמצאו כתוביות באנגלית לתרגם מהן")
+        }
+    }
+    /// What is said now comes first, then the rest to the end, and the beginning last. The words are shown from the first part on.
+    func translate(with session: TranslationSession) async {
+        guard let (s, all) = toTranslate, !all.isEmpty else { translating = nil; return }
+        toTranslate = nil
+        let new = OuterSubtitle(url: URL(string: "\(Self.made)://\(abs(s.id.hashValue))")!, language: "he", name: "תרגום אוטומטי", addon: "תרגום אוטומטי", release: s.release)
+        var done = all, count = 0, shown = false
+        let here = all.firstIndex { $0.to > clock.time - delay - 5 } ?? 0, order = Array(here..<all.count) + Array(0..<here)
+        for start in stride(from: 0, to: order.count, by: 40) {
+            let part = order[start..<min(start + 40, order.count)]
+            let asked = part.map { i in
+                TranslationSession.Request(sourceText: all[i].text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).replacingOccurrences(of: "\n", with: " "), clientIdentifier: "\(i)")
+            }
+            var answers: [TranslationSession.Response]?
+            do { answers = try await session.translations(from: asked) } catch {}
+            guard let answers, !Task.isCancelled else {
+                translating = nil
+                return say(shown ? "התרגום נעצר באמצע" : "התרגום לא התחיל. צריך לאשר הורדה של השפות.")
+            }
+            for a in answers {
+                guard let i = a.clientIdentifier.flatMap({ Int($0) }), all.indices.contains(i) else { continue }
+                done[i] = Cue(from: all[i].from, to: all[i].to, text: Self.lines(a.targetText))
+            }
+            count += part.count
+            translating = Double(count) / Double(order.count)
+            files[new.id] = done
+            tongues[new.id] = "he"
+            if !shown {
+                shown = true
+                outer.insert(new, at: 0)
+                pick(new)
+            } else if picked == new {
+                // In time already: only the words change.
+                plainCues = done
+                if cues.count == done.count { cues = zip(cues, done).map { Cue(from: $0.from, to: $0.to, text: $1.text) } } else { cues = done; if Prefs.sync { fit() } }
+            }
+        }
+        translating = nil
+        prints[new.id] = WordsFit.print(done)
+    }
+    /// Two even lines, as in every film.
+    private static func lines(_ s: String) -> String {
+        guard s.count > 40 else { return s }
+        let words = s.split(separator: " ").map(String.init)
+        var first = "", i = 0
+        while i < words.count - 1, first.count + words[i].count / 2 < s.count / 2 { first += (first.isEmpty ? "" : " ") + words[i]; i += 1 }
+        return first.isEmpty ? s : first + "\n" + words[i...].joined(separator: " ")
     }
 
     private func own(_ s: OuterSubtitle?) {
