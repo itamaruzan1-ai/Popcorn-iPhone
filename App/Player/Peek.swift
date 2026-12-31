@@ -55,7 +55,7 @@ final class Glimpse: ObservableObject {
     }
 }
 
-private final class Peek: @unchecked Sendable {
+final class Peek: @unchecked Sendable {
     private let queue = DispatchQueue(label: "popcorn.peek"), drawing = DispatchQueue(label: "popcorn.peek.draw")
     private let done: @Sendable (Double, CGImage) -> Void
     private var mpv: OpaquePointer?, context: OpaquePointer?

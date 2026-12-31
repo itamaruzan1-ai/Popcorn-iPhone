@@ -1116,7 +1116,7 @@ private struct EpisodeStrip: View {
             VStack(alignment: .leading, spacing: 5) {
                 Color(white: 0.16)
                     .frame(width: wide, height: wide * 9 / 16)
-                    .overlay { if e.still != nil { Poster(url: e.still, points: wide) } }
+                    .overlay { if e.still != nil { Poster(url: e.still, points: wide) } else { OwnStill(match: model.match, episode: e) } }
                     .overlay(alignment: .bottom) { LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom).frame(height: 54) }
                     .overlay(alignment: .bottomLeading) {
                         HStack(spacing: 6) {

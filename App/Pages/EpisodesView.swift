@@ -109,7 +109,7 @@ struct EpisodesView: View {
             HStack(spacing: 14) {
                 Color(white: 0.16)
                     .frame(width: Pad.size(124), height: Pad.size(70))
-                    .overlay { if e.still != nil { Poster(url: e.still) } }
+                    .overlay { if e.still != nil { Poster(url: e.still) } else if let title { OwnStill(match: title, episode: e) } }
                     .overlay {
                         if e.aired {
                             Image(systemName: "play.fill")
