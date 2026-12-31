@@ -457,7 +457,6 @@ final class PlayerModel: ObservableObject {
         mix = m
         hand = (m.voice.from, true)         // the next episodes go on in Hebrew
         play(m.film, from: max(0, at), chosen: true)
-        moment = .hebrew
         way = m.film.facts.lines == 2160 ? "אותו דיבוב, עכשיו על תמונת 4K…" : "אותו דיבוב, על תמונה טובה יותר…"
     }
 
@@ -929,6 +928,7 @@ final class PlayerModel: ObservableObject {
             if stage == .on { if on { watchOver(net == .weak ? 90 : 40) } else { guardian?.cancel(); waits = 0 } }
         case .paused(let on):
             paused = on
+            UIApplication.shared.isIdleTimerDisabled = !on          // while it is paused the screen may go dark
             last = Date()
             if on { guardian?.cancel(); Watched.shared.save() } else { own() }
             tellPhone()
@@ -1360,7 +1360,20 @@ final class PlayerModel: ObservableObject {
             n.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.behind(false) } },
             n.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
                 let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
-                if began { Task { @MainActor in self?.engine?.pause() } }
+                let mayGoOn = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0).contains(.shouldResume)
+                Task { @MainActor in
+                    guard let self else { return }
+                    if began {
+                        self.cutOff = self.cutOff || !self.paused
+                        self.engine?.pause()
+                    } else if self.cutOff {
+                        // After a call the film goes on, unless the phone says not to.
+                        self.cutOff = false
+                        guard mayGoOn, self.stage == .on else { return }
+                        try? AVAudioSession.sharedInstance().setActive(true)
+                        self.engine?.play()
+                    }
+                }
             },
             n.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
                 let gone = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
@@ -1369,6 +1382,7 @@ final class PlayerModel: ObservableObject {
         ]
     }
 
+    private var cutOff = false                  // a call came in the middle
     private var wasAway = false
     /// Whoever comes back to the app comes back to the film. The phone doesn't always listen the first time, right when the app wakes up.
     private func land() {
