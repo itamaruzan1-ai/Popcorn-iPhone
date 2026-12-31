@@ -8,7 +8,7 @@ import SwiftUI
 final class Drive: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
     static let shared = Drive()
     /// The number of the app at Google (iOS client). It isn't a secret. Empty: the sign-in isn't offered.
-    static let client = ""
+    static let client = "578254667893-ndf0q3ef4soagc7jricr29pr1rfq69u9.apps.googleusercontent.com"
     static var ready: Bool { !client.isEmpty }
     nonisolated static let file = "Popcorn.popcornbackup"
 
