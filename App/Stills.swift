@@ -132,8 +132,8 @@ private final class Frame {
             Task { @MainActor in f.last = UIImage(cgImage: picture) }
         }
         defer { peek.stop() }
-        // Not from the opening, and not from the end, which gives away.
-        for (n, part) in [0.3, 0.38, 0.22].enumerated() {
+        // After the opening, and early enough to give nothing away.
+        for (n, part) in [0.15, 0.22, 0.3].enumerated() {
             f.last = nil
             peek.look(length * part)
             for _ in 0..<(n == 0 ? 80 : 40) where f.last == nil {
@@ -168,14 +168,22 @@ private final class Frame {
 struct OwnStill: View {
     let match: MediaMatch
     let episode: Episode
+    var numbered = true
     @ObservedObject private var stills = Stills.shared
 
     var body: some View {
         ZStack {
             if let i = stills.made[Stills.key(match, episode)] {
                 Color.clear.overlay { Image(uiImage: i).resizable().aspectRatio(contentMode: .fill) }.clipped().transition(.opacity)
-            } else if let all = match.tmdb.flatMap({ stills.scenes[$0] }), !all.isEmpty {
-                Poster(url: all[(episode.season * 5 + episode.number) % all.count]).opacity(0.5)
+            } else {
+                // The series itself, darkened, and the number of the episode.
+                if let all = match.tmdb.flatMap({ stills.scenes[$0] }), !all.isEmpty { Poster(url: all[(episode.season * 5 + episode.number) % all.count]) }
+                LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+                if numbered {
+                    Text("\(episode.number)").font(.system(size: 24, weight: .heavy, design: .rounded)).foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 9).padding(.bottom, 5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                }
             }
         }
         .allowsHitTesting(false)
