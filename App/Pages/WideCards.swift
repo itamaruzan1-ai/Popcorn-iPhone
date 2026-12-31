@@ -133,6 +133,7 @@ private struct WideCard: View {
                 Label(saved ? "הסרה מהרשימה" : "שמירה לרשימה", systemImage: "bookmark")
             }
             Button(action: open) { Label("תקציר וטריילר", systemImage: "info.circle") }
+            LessKey(match: m)
             if let drop { Button(role: .destructive) { withAnimation { drop() } } label: { Label("הסרה מכאן", systemImage: "trash") } }
         }
         .accessibilityLabel(m.title)

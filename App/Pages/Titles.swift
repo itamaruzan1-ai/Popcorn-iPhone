@@ -87,9 +87,8 @@ enum MediaLauncher {
         comps.queryItems = items
         var r = URLRequest(url: comps.url!, timeoutInterval: 10)
         if bearer { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-        guard let (data, resp) = try? await URLSession.shared.data(for: r),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let a = await Net.shared.get(r), a.code == 200,
+              let j = try? JSONSerialization.jsonObject(with: a.data) as? [String: Any],
               let results = j["results"] as? [[String: Any]] else { return nil }
         return results.compactMap { o in
             let mt = o["media_type"] as? String
@@ -212,12 +211,12 @@ enum TMDB {
         var s = "https://api.themoviedb.org/3" + pathAndQuery
         if !bearer { s += (pathAndQuery.contains("?") ? "&" : "?") + "api_key=" + key }
         guard let url = URL(string: s) else { return nil }
-        var r = URLRequest(url: url, timeoutInterval: 12)
+        var r = URLRequest(url: url, timeoutInterval: 9)
         if bearer { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         // A page with many shelves asks for a lot at once. Whoever is told to wait, or lost the net for a moment, asks again.
         for pause in [0.7, 1.8, 0] {
-            let answer = try? await URLSession.shared.data(for: r), code = (answer?.1 as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 200, let d = answer?.0 { return try? JSONSerialization.jsonObject(with: d) as? [String: Any] }
+            let answer = await Net.shared.get(r), code = answer?.code ?? 0
+            if code == 200, let d = answer?.data { return try? JSONSerialization.jsonObject(with: d) as? [String: Any] }
             guard pause > 0, code == 0 || code == 429 || code >= 500, !Task.isCancelled else { return nil }
             try? await Task.sleep(nanoseconds: UInt64((pause + Double.random(in: 0...0.5)) * 1_000_000_000))
         }

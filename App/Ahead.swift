@@ -53,12 +53,12 @@ final class Ahead: ObservableObject {
         defer { busy = false }
         var out: [Item] = [], arrived: [MediaMatch] = [], waiting: [String: String] = [:], silent = 0
         let today = Self.day(Date())
-        for start in stride(from: 0, to: series.count, by: 6) {
-            let part = Array(series[start..<min(start + 6, series.count)])
+        for start in stride(from: 0, to: series.count, by: 2) {
+            let part = Array(series[start..<min(start + 2, series.count)])
             for l in await together(part, Self.episodes) { if let l { out += l } else { silent += 1 } }
         }
-        for start in stride(from: 0, to: films.count, by: 6) {
-            let part = Array(films[start..<min(start + 6, films.count)]), answers = await together(part, Self.home)
+        for start in stride(from: 0, to: films.count, by: 2) {
+            let part = Array(films[start..<min(start + 2, films.count)]), answers = await together(part, Self.home)
             for (m, a) in zip(part, answers) {
                 let before = kept.waiting[m.id]
                 guard let a else { silent += 1; waiting[m.id] = before; continue }

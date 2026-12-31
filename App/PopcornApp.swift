@@ -20,7 +20,7 @@ struct PopcornApp: App {
                 .onChange(of: phase) { _, p in if p == .background { TVIsland.shared.away(); away() } }
                 .task(id: phase) {
                     guard phase == .active else { return }
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)       // the first page comes first
+                    try? await Task.sleep(nanoseconds: 25_000_000_000)      // the page and its pictures come first
                     guard !Task.isCancelled else { return }
                     // On its own: leaving the app doesn't cut it in the middle.
                     Task { @MainActor in
