@@ -311,32 +311,29 @@ struct PlayerPage: View {
     /// The next episode is about to begin: now, or not at all.
     private func nextCard(_ e: Episode, _ seconds: Int, _ size: CGSize) -> some View {
         let wide = size.width > size.height
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Color(white: 0.16).frame(width: 96, height: 54)
-                    .overlay { if e.still != nil { Poster(url: e.still, points: 96) } }
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(seconds == 1 ? "הפרק הבא בעוד שנייה" : "הפרק הבא בעוד \(seconds) שניות").font(.system(size: 14, weight: .semibold)).monospacedDigit()
-                        .contentTransition(.numericText(countsDown: true)).animation(.easeOut(duration: 0.25), value: seconds)
-                    Text(e.name ?? e.label).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                }
-                .foregroundStyle(.white)
-                Spacer(minLength: 0)
+        // Small, in the corner: the end of the film is still watched.
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("הפרק הבא").font(.system(size: 12, weight: .semibold))
+                Text(seconds == 1 ? "בעוד שנייה" : "בעוד \(seconds) שניות").font(.system(size: 11)).monospacedDigit().foregroundStyle(.white.opacity(0.7))
+                    .contentTransition(.numericText(countsDown: true)).animation(.easeOut(duration: 0.25), value: seconds)
             }
-            HStack(spacing: 10) {
-                Text("עכשיו").font(.system(size: 15, weight: .bold)).foregroundStyle(.black)
-                    .frame(maxWidth: .infinity).frame(height: 40).background(Capsule().fill(.white))
-                    .press("לפרק הבא עכשיו") { model.goNow() }
-                Text("ביטול").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 40).background(Capsule().fill(.white.opacity(0.16)))
-                    .press("להישאר בפרק הזה") { model.stay() }
-            }
+            .foregroundStyle(.white)
+            .frame(width: 74, alignment: .leading)
+            Text("עכשיו").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
+                .padding(.horizontal, 13).frame(height: 32).background(Capsule().fill(.white))
+                .frame(height: 44).contentShape(Rectangle())
+                .press("לפרק הבא עכשיו, \(e.name ?? e.label)") { model.goNow() }
+            Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 32, height: 32).background(Circle().fill(.white.opacity(0.16)))
+                .frame(height: 44).contentShape(Rectangle())
+                .press("ביטול, להישאר בפרק הזה") { model.stay() }
         }
-        .padding(14)
+        .padding(.leading, 16).padding(.trailing, 7)
+        .frame(height: 46)
         .environment(\.layoutDirection, .rightToLeft)
-        .frame(width: 300)
-        .glassCard(24)
+        .fixedSize()
+        .glassCard(23)
         .padding(.trailing, max(20, Self.edges.right + (wide ? 12 : 0)))
         .padding(.bottom, keysOn ? (wide ? 96 : Self.edges.bottom + 150) : (wide ? 26 : Self.edges.bottom + 40))
         .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
