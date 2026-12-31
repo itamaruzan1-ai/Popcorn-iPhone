@@ -151,7 +151,7 @@ final class Offers: ObservableObject {
     /// Asked once a day for a title, and only when someone stays on its page. A film that is then played starts sooner: the answers are here already.
     func look(_ m: MediaMatch, _ e: Episode?) async {
         if let k = self[m, e], Date().timeIntervalSince(k.date) < 86400 { return }
-        guard AddonStore.shared.addons.contains(where: \.on), !NetState.shared.mobile, let id = m.tmdb else { return }
+        guard AddonStore.shared.addons.contains(where: \.on), let id = m.tmdb else { return }
         let kind = m.type == "series" ? "tv" : "movie"
         guard let d = await TMDB.get("/\(kind)/\(id)?append_to_response=external_ids"), !Task.isCancelled else { return }
         let imdb = m.imdb ?? (d["external_ids"] as? [String: Any])?["imdb_id"] as? String
@@ -181,7 +181,8 @@ struct OfferLine: View {
                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 0.7))
             }
         }
-        .frame(height: 17, alignment: .leading)         // the place is kept: the keys under it don't move when they come
+        .frame(height: 17, alignment: .leading)
+        .padding(.top, -8).padding(.bottom, -6)         // nearer to its neighbours than they are to each other; the place is kept: the keys under it don't move when they come
         .animation(.easeInOut(duration: 0.35), value: o)
         .task {
             if match.type == "series" { next = await GoOn.episode(match) ?? Episode(season: 1, number: 1) }

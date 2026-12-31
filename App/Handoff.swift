@@ -117,6 +117,7 @@ struct MoreKey: View {
     let size: CGFloat
     @ObservedObject private var rules = RuleBook.shared
     @ObservedObject private var watched = Watched.shared
+    @ObservedObject private var favorites = Favorites.shared
 
     /// What stopped in the middle, the film or the last episode, can also begin again.
     private var last: Episode? { match.type == "series" ? match.tmdb.flatMap { Episodes.last(show: $0) } : nil }
@@ -134,6 +135,11 @@ struct MoreKey: View {
             .pickerStyle(.menu)
             Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
             Button { Handoff.shared.toPhone(match) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
+            Divider()
+            Button {
+                Haptics.tick()
+                favorites.toggle(match)
+            } label: { Label(favorites.contains(match) ? "הסרה מהמועדפים" : "הוספה למועדפים", systemImage: favorites.contains(match) ? "star.slash" : "star.fill") }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white).frame(width: size, height: size).glassKey(Circle())
         }
