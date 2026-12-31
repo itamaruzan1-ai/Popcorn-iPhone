@@ -143,7 +143,10 @@ struct PlayerPage: View {
                         .padding(.trailing, card != nil ? Self.cardSize(g.size).width + 24 : menu != nil && beside ? menuRoom(290) : 0)
                         .animation(.easeInOut(duration: 0.32), value: menu) }
                 FingerPad(tell: finger).accessibilityHidden(true)
-                if model.waiting && model.stage == .on { Filling(clock: model.clock, net: model.net) }
+                if model.waiting && model.stage == .on { Filling(clock: model.clock, net: model.net)
+                        // While the keys are shown the words stand above them, near the middle.
+                        .offset(y: keysOn && g.size.width > g.size.height ? -g.size.height * 0.2 : 0)
+                        .animation(.spring(response: 0.42, dampingFraction: 0.9), value: keysOn) }
                 feedback
                 // Always there, and only fades: what is taken off the page goes at once, and that hurts the eyes.
                 keys(g.size, Self.edges)

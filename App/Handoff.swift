@@ -100,14 +100,70 @@ final class PlayFlow: ObservableObject {
     func ask(_ m: MediaMatch, episode: Episode? = nil, always: Bool = false) { PlayerCenter.shared.play(m, episode: episode) }
 }
 
-/// The white main key.
+/// The white main key. A tap plays; held, gold fills it, and with a knock the list of the sources comes up. Let go early and nothing happens.
 struct PlayKey<Label: View>: View {
     let match: MediaMatch
     let play: () -> Void
     @ViewBuilder let label: () -> Label
 
+    @State private var began = Date.distantPast
+    @State private var fill: CGFloat = 0
+    @State private var popped = false
+    @State private var wait: Task<Void, Never>?
+
     var body: some View {
-        Button(action: play) { label() }.buttonStyle(TileStyle())
+        Button {
+            // A press that was already on its way to the list is not a tap.
+            guard Date().timeIntervalSince(began) < 0.35 else { return }
+            play()
+        } label: {
+            label()
+                .overlay {
+                    GeometryReader { g in
+                        Rectangle().fill(Color(red: 0.96, green: 0.78, blue: 0.33).opacity(0.55)).frame(width: g.size.width * fill)
+                    }
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+                }
+                .scaleEffect(popped ? 1.07 : 1)
+        }
+        .buttonStyle(Pressed(changed: pressed))
+        .accessibilityAction(named: "בחירת מקור") { PlayerCenter.shared.play(match, choose: true) }
+        .onDisappear { wait?.cancel() }
+    }
+
+    private func pressed(_ down: Bool) {
+        wait?.cancel()
+        guard down else {
+            withAnimation(.easeOut(duration: 0.2)) { fill = 0; popped = false }
+            return
+        }
+        began = Date()
+        wait = Task {
+            // A plain tap shows nothing.
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            Haptics.tick()
+            withAnimation(.easeInOut(duration: 0.4)) { fill = 1 }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            Buzz.shared.play(.firm)
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.45)) { popped = true }
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            guard !Task.isCancelled else { return }
+            PlayerCenter.shared.play(match, choose: true)
+            withAnimation(.easeOut(duration: 0.3)) { fill = 0; popped = false }
+        }
+    }
+
+    private struct Pressed: ButtonStyle {
+        let changed: (Bool) -> Void
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed ? 0.95 : 1)
+                .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+                .onChange(of: configuration.isPressed) { _, p in changed(p) }
+        }
     }
 }
 

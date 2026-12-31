@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaPlayer
 import SwiftUI
+import VideoToolbox
 import Translation
 
 /// The owner's choices for the player.
@@ -102,7 +103,8 @@ final class PlayerModel: ObservableObject {
     private var second: [String: Date] = [:]    // sources that got another chance after they had played well
     private var measured = 0
     private var told = Date.distantPast
-    private static var heavy: (rate: Double, kind: AddonKind, at: Date)?         // bytes a second that the network couldn't carry
+    private var heavy: (rate: Double, kind: AddonKind, at: Date)?         // bytes a second that the network couldn't carry
+    private var lowered = false                 // it really stopped here, and went down. Only this sitting knows it: the next film begins at the best again
     private var failed = Set<String>()
     private var apart = Set<String>()           // sources that Apple's player refused
     private var group: String?                  // the release that played last
@@ -561,13 +563,37 @@ final class PlayerModel: ObservableObject {
             step.from.contains(s.from) && !without.contains(s.from) && !failed.contains(s.id) && !s.facts.fake && s.verdict != .wrong
                 && (!step.dub || s.facts.dub) && (dubs || !s.facts.dub) && (!sure || s.verdict == .right) && (last || (!s.facts.slow && (step.dub || !otherSound(s))))
         }
-        let allowed = all.filter { $0.facts.lines <= most }, list = allowed.isEmpty ? all : allowed, light = list.filter(fits)
+        let allowed = all.filter { $0.facts.lines <= most }, list = allowed.isEmpty ? all : allowed
+        if !NetState.shared.mobile, !lowered, let sure = list.map(\.verdict.rawValue).max() {
+            // On Wi-Fi always the sharpest, and IMAX if there is one. What was measured before only says how large a file of that quality to take.
+            let good = list.filter { $0.verdict.rawValue == sure }
+            if let group, let s = good.first(where: { $0.group == group }) { return s }
+            let top = good.map(\.facts.lines).max() ?? 0, sharp = good.filter { $0.facts.lines == top }
+            let wide = Prefs.imax ? sharp.filter(\.facts.imax) : [], these = wide.isEmpty ? sharp : wide
+            let able = these.filter(Self.runs), ours = able.isEmpty ? these : able, light = ours.filter(fits)
+            guard !light.isEmpty else { return ours.min { (rate($0) ?? .infinity) < (rate($1) ?? .infinity) } }
+            // Of the same picture the first in the add-on's order wins.
+            return light.enumerated().max { (worth($0.element), -$0.offset) < (worth($1.element), -$1.offset) }?.element
+        }
+        let light = list.filter(fits)
         // Nothing is light enough: the lightest stops the least.
         guard !light.isEmpty else { return list.min { (rate($0) ?? .infinity) < (rate($1) ?? .infinity) } }
         if let group, let s = light.first(where: { $0.group == group && $0.verdict == light[0].verdict }) { return s }
         let first = light[0]
         if Prefs.imax, !first.facts.imax, let i = light.first(where: { $0.facts.imax && $0.facts.lines == first.facts.lines && $0.verdict == first.verdict }) { return i }
         return first
+    }
+
+    /// AV1 without a chip for it is worked out by the processor: in 4K it stutters, and heats the phone.
+    private static let chip = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+    private static func runs(_ s: Source) -> Bool { chip || s.facts.codec != "AV1" || s.facts.lines <= 1080 }
+    /// How good it will look here, in megabits a second. More is better only up to what this screen can show; above that a file only heats the device and stops more.
+    private func worth(_ s: Source) -> Double {
+        guard let r = rate(s).map({ $0 * 8 / 1_000_000 }) else { return 0 }
+        let most = (Pad.on ? 40.0 : 28) * (s.facts.lines >= 2160 ? 1 : 0.45)
+        // H.265 and AV1 say in half the size what H.264 does.
+        let real = s.facts.codec == "H.264" ? r * 0.6 : r
+        return (r <= most ? real : most - (r - most)) + (s.facts.hdr != nil ? 4 : 0)
     }
 
     private static func finest(_ list: [Source]) -> Source? {
@@ -626,7 +652,7 @@ final class PlayerModel: ObservableObject {
     }
     /// For a while after a source kept stopping, others as large are not the first choice.
     private func tooHeavy(_ s: Source) -> Bool {
-        guard let h = Self.heavy, h.kind == s.kind, Date().timeIntervalSince(h.at) < 1200, let r = rate(s) else { return false }
+        guard let h = heavy, h.kind == s.kind, Date().timeIntervalSince(h.at) < 1200, let r = rate(s) else { return false }
         return r > h.rate * 0.7
     }
 
@@ -700,7 +726,8 @@ final class PlayerModel: ObservableObject {
         if Date() > calm {
             calm = Date().addingTimeInterval(900)
             if let n = lighter(s, than: speed * 0.75) {
-                say("האינטרנט חלש, עובר לגרסה קלה ונשאר בה")
+                lowered = true
+                say(Self.down("האינטרנט לא מספיק", s, n))
                 return play(n, from: at, chosen: ownChoice)
             }
         }
@@ -721,6 +748,12 @@ final class PlayerModel: ObservableObject {
             ?? all.filter { (rate($0) ?? .infinity) < now * 0.6 }.min { (rate($0) ?? 0) < (rate($1) ?? 0) }
     }
 
+    /// Why it went down, and to what.
+    private static func down(_ why: String, _ a: Source, _ b: Source) -> String {
+        guard let x = a.facts.quality, let y = b.facts.quality, x != y else { return why + ", עובר לגרסה קלה יותר" }
+        return "\(why), ירדנו מ-\(x) ל-\(y)"
+    }
+
     /// The network is fine, and still this source stops: its own server is slow.
     private func slowSource(_ s: Source) {
         guard Date() > calm else { engine?.patient(20); return }
@@ -728,9 +761,10 @@ final class PlayerModel: ObservableObject {
         let speed = clock.speed
         let now = rate(s) ?? 0, most = speed > 50_000 ? min(now * 0.7, speed * 0.85) : now * 0.6
         guard now > 0 else { engine?.patient(20); return }
-        Self.heavy = (now, s.kind, Date())
+        heavy = (now, s.kind, Date())
         guard let n = lighter(s, than: most) else { engine?.patient(20); return say("המקור הזה איטי, ואין קל יותר") }
-        say("המקור הזה איטי, עובר לקל יותר")
+        lowered = true
+        say(Self.down("המקור הזה איטי", s, n))
         play(n, from: clock.time)
     }
 
@@ -1350,25 +1384,42 @@ final class PlayerModel: ObservableObject {
                 translating = nil
                 return
             }
+            halfway = nil
+            let from = Locale.Language(identifier: "en"), to = Locale.Language(identifier: "he")
+            let apple = await LanguageAvailability().status(from: from, to: to) != .unsupported
             if Gemini.shared.on {
-                do { return try await gemini(found.s, found.cues) } catch {
-                    if Task.isCancelled { return }
-                    // What was translated already stays; without any of it, Apple's may still help.
-                    say(error.localizedDescription)
-                    if outer.contains(where: { $0.url.scheme == Self.made }) { translating = nil; return }
+                var again = 0
+                while true {
+                    do { return try await gemini(found.s, found.cues) } catch {
+                        if Task.isCancelled { return }
+                        let why = error.localizedDescription
+                        // None of Google's models answers: the phone's own goes on from the same line.
+                        if apple { say(why + " ממשיך עם התרגום של אפל"); break }
+                        // There is no other here, so it tries again by itself.
+                        let passing = [Gemini.Trouble.net, .crowded].contains { $0 == error as? Gemini.Trouble }
+                        guard passing, again < 12 else { translating = nil; return say(why) }
+                        if again == 0 { say(why + " ממשיך לנסות לבד") }
+                        again += 1
+                        try? await Task.sleep(nanoseconds: 30_000_000_000)
+                        if Task.isCancelled { return }
+                    }
                 }
             }
-            let from = Locale.Language(identifier: "en"), to = Locale.Language(identifier: "he")
-            guard await LanguageAvailability().status(from: from, to: to) != .unsupported else {
+            guard apple else {
                 translating = nil
-                if !Gemini.shared.on { say("מוסיפים מפתח של Gemini בהגדרות ← תרגום כתוביות") }
-                return
+                return say("מוסיפים מפתח של Gemini בהגדרות ← תרגום כתוביות")
             }
             toTranslate = found
             if translation == nil { translation = .init(source: from, target: to) } else { translation?.invalidate() }
         }
     }
     private var translator: Task<Void, Never>?
+    /// What is translated already, for whoever goes on from there.
+    private var halfway: (of: String, done: [Cue], ready: Set<Int>)?
+    private func soFar(_ s: OuterSubtitle, _ all: [Cue]) -> (done: [Cue], ready: Set<Int>) {
+        guard let h = halfway, h.of == s.id, h.done.count == all.count else { return (all, []) }
+        return (h.done, h.ready)
+    }
     private func made(_ s: OuterSubtitle) -> OuterSubtitle {
         OuterSubtitle(url: URL(string: "\(Self.made)://\(abs(s.id.hashValue))")!, language: "he", name: "תרגום אוטומטי", addon: "תרגום אוטומטי", release: s.release)
     }
@@ -1393,12 +1444,12 @@ final class PlayerModel: ObservableObject {
     }
 
     private func gemini(_ s: OuterSubtitle, _ all: [Cue]) async throws {
-        let new = made(s), order = order(all), about = await Gemini.about(match, episode)
+        let had = soFar(s, all), new = made(s), order = order(all).filter { !had.ready.contains($0) }, about = await Gemini.about(match, episode)
         let said = all.map { $0.text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression) }
-        var done = all, at = 0, missing: [Int] = [], count = 0
+        var done = had.done, ready = had.ready, at = 0, missing: [Int] = []
         func part(_ ids: [Int], quick: Bool) async throws -> [Int: String] {
             let from = ids.first ?? 0, before = (max(0, from - 8)..<from).filter { done[$0].text != all[$0].text }.map { (said[$0], done[$0].text.replacingOccurrences(of: "\n", with: " ")) }
-            return try await Gemini.shared.translate(ids.map { ($0, said[$0]) }, about: about, before: before, quick: quick)
+            return try await Gemini.shared.translate(ids.map { ($0, said[$0]) }, about: about, before: before, quick: quick) { [weak self] in self?.say("Gemini עמוס, ממשיך עם מודל אחר") }
         }
         while at < order.count {
             // A small part first, so that Hebrew is on the screen in seconds.
@@ -1412,12 +1463,12 @@ final class PlayerModel: ObservableObject {
             }
             try Task.checkCancellation()
             for i in ids {
-                if let t = got[i] { done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)) } else { missing.append(i) }
+                if let t = got[i] { done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)); ready.insert(i) } else { missing.append(i) }
             }
-            show(new, done, first: at == 0)
+            halfway = (s.id, done, ready)
+            show(new, done, first: at == 0 && had.ready.isEmpty)
             at += ids.count
-            count += ids.count
-            translating = Double(count) / Double(order.count)
+            translating = Double(had.ready.count + at) / Double(all.count)
         }
         if !missing.isEmpty, missing.count < 200, let got = try? await part(missing.sorted(), quick: true) {
             for (i, t) in got where all.indices.contains(i) { done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)); missing.removeAll { $0 == i } }
@@ -1425,14 +1476,15 @@ final class PlayerModel: ObservableObject {
             show(new, done, first: false)
         }
         translating = nil
+        halfway = nil
         if missing.count * 50 < all.count { Gemini.keep(all, done.map(\.text)) }
     }
 
     func translate(with session: TranslationSession) async {
         guard let (s, all) = toTranslate, !all.isEmpty else { return }
         toTranslate = nil
-        let new = made(s), order = order(all)
-        var done = all, count = 0
+        let had = soFar(s, all), new = made(s), order = order(all).filter { !had.ready.contains($0) }
+        var done = had.done, count = had.ready.count
         for start in stride(from: 0, to: order.count, by: 40) {
             let part = order[start..<min(start + 40, order.count)]
             let asked = part.map { i in
@@ -1449,10 +1501,11 @@ final class PlayerModel: ObservableObject {
                 done[i] = Cue(from: all[i].from, to: all[i].to, text: Self.lines(a.targetText))
             }
             count += part.count
-            translating = Double(count) / Double(order.count)
-            show(new, done, first: start == 0)
+            translating = Double(count) / Double(all.count)
+            show(new, done, first: start == 0 && had.ready.isEmpty)
         }
         translating = nil
+        halfway = nil
     }
     /// Two even lines, as in every film.
     private static func lines(_ s: String) -> String {

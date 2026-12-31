@@ -9,19 +9,20 @@ final class Gemini: ObservableObject {
     static let shared = Gemini()
 
     enum Trouble: LocalizedError {
-        case key, full, net, strange
+        case key, full, crowded, net, strange
         var errorDescription: String? {
             switch self {
             case .key: return "גוגל לא קיבלה את המפתח. כדאי להעתיק אותו שוב."
             case .full: return "המכסה של Gemini נגמרה. היא מתחדשת מחר."
-            case .net: return "אין תשובה מ-Gemini."
+            case .crowded: return "השרתים של Gemini עמוסים."
+            case .net: return "אין חיבור ל-Gemini, האינטרנט חלש."
             case .strange: return "Gemini החזיר תשובה שאי אפשר לקרוא."
             }
         }
     }
 
     @Published private(set) var on = Gemini.read() != nil
-    private var models: [String]?           // the better one first, then the one with the larger allowance
+    private var models: [String]?           // the better ones first, then those that are quick and have a larger allowance
     private var tired: [String: Date] = [:] // whose allowance is over, and since when
     private static let base = "https://generativelanguage.googleapis.com/v1beta/"
 
@@ -43,19 +44,20 @@ final class Gemini: ObservableObject {
         guard code == 200 else { throw [400, 401, 403].contains(code) ? Trouble.key : code == 429 ? .full : .net }
         let all = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["models"] as? [[String: Any]] ?? []
         let names = all.filter { ($0["supportedGenerationMethods"] as? [String] ?? []).contains("generateContent") }.compactMap { ($0["name"] as? String)?.replacingOccurrences(of: "models/", with: "") }
-        func newest(_ end: String) -> String? {
+        /// The two newest of a kind: when one is busy the other may be free.
+        func newest(_ end: String) -> [String] {
             names.compactMap { n -> (String, Double)? in
                 guard n.range(of: #"^gemini-\d+(\.\d+)?-\#(end)$"#, options: .regularExpression) != nil, let v = n.split(separator: "-").dropFirst().first.flatMap({ Double($0) }) else { return nil }
                 return (n, v)
-            }.max { $0.1 < $1.1 }?.0
+            }.sorted { $0.1 > $1.1 }.prefix(2).map { $0.0 }
         }
-        let found = [newest("flash"), newest("flash-lite")].compactMap { $0 }
+        let found = newest("flash") + newest("flash-lite")
         return found.isEmpty ? usual : found
     }
     private static let usual = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
     private static func call(_ path: String, _ key: String, _ body: Data?) async throws -> (Data, Int) {
-        var r = URLRequest(url: URL(string: base + path)!, timeoutInterval: body == nil ? 15 : 90)
+        var r = URLRequest(url: URL(string: base + path)!, timeoutInterval: body == nil ? 15 : 60)
         r.setValue(key, forHTTPHeaderField: "x-goog-api-key")           // not in the address, which may be written down on the way
         if let body {
             r.httpMethod = "POST"
@@ -71,7 +73,7 @@ final class Gemini: ObservableObject {
     // MARK: translating
 
     /// `before`: the last lines and how they were translated, so that names and who is a man or a woman stay as they were.
-    func translate(_ lines: [(id: Int, text: String)], about: String, before: [(String, String)], quick: Bool) async throws -> [Int: String] {
+    func translate(_ lines: [(id: Int, text: String)], about: String, before: [(String, String)], quick: Bool, other: () -> Void = {}) async throws -> [Int: String] {
         guard let key = Self.read() else { throw Trouble.key }
         if models == nil { models = (try? await Self.list(key)) ?? Self.usual }
         let rules = """
@@ -88,35 +90,46 @@ final class Gemini: ObservableObject {
         guard let j = try? JSONSerialization.data(withJSONObject: items) else { throw Trouble.strange }
         ask += "\nTranslate these:\n" + String(decoding: j, as: UTF8.self)
 
-        var waits = 0, plain = false
+        var rounds = 0, plain = Set<String>(), busy = Set<String>(), why = Trouble.net, told = false
         // The first lines are needed at once.
-        let all = models ?? Self.usual
+        let list = models ?? Self.usual, all = quick ? list.filter { $0.hasSuffix("lite") } + list.filter { !$0.hasSuffix("lite") } : list
         while true {
             let ready = all.filter { m in tired[m].map { Date().timeIntervalSince($0) > 3600 } ?? true }
-            guard let model = quick ? ready.last : ready.first else { throw Trouble.full }
+            guard !ready.isEmpty else { throw Trouble.full }
+            guard let model = ready.first(where: { !busy.contains($0) }) else {
+                // All of them, one after the other: a short rest, and once more.
+                rounds += 1
+                guard rounds < 3 else { throw why }
+                try await Task.sleep(nanoseconds: why == .full ? 21_000_000_000 : UInt64(rounds) * 3_000_000_000)
+                busy = []
+                continue
+            }
+            func next(_ t: Trouble) {
+                busy.insert(model)
+                why = t
+                if !told, ready.contains(where: { !busy.contains($0) }) { told = true; other() }
+            }
             var config: [String: Any] = ["responseMimeType": "application/json",
                                          "responseSchema": ["type": "ARRAY", "items": ["type": "OBJECT", "properties": ["id": ["type": "INTEGER"], "text": ["type": "STRING"]], "required": ["id", "text"]] as [String: Any]] as [String: Any]]
-            if !plain { config["thinkingConfig"] = ["thinkingLevel": "low"] }
+            if !plain.contains(model) { config["thinkingConfig"] = ["thinkingLevel": "low"] }
             let body: [String: Any] = ["systemInstruction": ["parts": [["text": rules]]], "contents": [["role": "user", "parts": [["text": ask]]]], "generationConfig": config,
                                        // Films have fights and curses in them.
                                        "safetySettings": ["HARASSMENT", "HATE_SPEECH", "SEXUALLY_EXPLICIT", "DANGEROUS_CONTENT"].map { ["category": "HARM_CATEGORY_" + $0, "threshold": "BLOCK_ONLY_HIGH"] }]
             guard let d = try? JSONSerialization.data(withJSONObject: body) else { throw Trouble.strange }
-            let (a, code) = try await Self.call("models/\(model):generateContent", key, d)
+            let a: Data, code: Int
+            do { (a, code) = try await Self.call("models/\(model):generateContent", key, d) } catch Trouble.net { next(.net); continue }
             try Task.checkCancellation()
             switch code {
             case 200: return try Self.answer(a)
-            case 400 where !plain && String(decoding: a, as: UTF8.self).lowercased().contains("thinking"): plain = true
+            case 400 where !plain.contains(model) && String(decoding: a, as: UTF8.self).lowercased().contains("thinking"): plain.insert(model)
             case 400: throw String(decoding: a, as: UTF8.self).lowercased().contains("api key") ? Trouble.key : Trouble.strange
             case 401, 403: throw Trouble.key
             case 429:
                 // Too many in a minute passes by itself; the allowance of a day doesn't.
-                let day = String(decoding: a, as: UTF8.self).lowercased().contains("perday")
-                if day || waits >= 3 { tired[model] = Date(); waits = 0 } else { waits += 1; try await Task.sleep(nanoseconds: 21_000_000_000) }
+                if String(decoding: a, as: UTF8.self).lowercased().contains("perday") { tired[model] = Date() }
+                next(.full)
             case 404: tired[model] = Date()
-            default:
-                waits += 1
-                guard waits < 4 else { throw Trouble.net }
-                try await Task.sleep(nanoseconds: UInt64(waits) * 3_000_000_000)
+            default: next(.crowded)
             }
         }
     }
