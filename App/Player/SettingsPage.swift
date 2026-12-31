@@ -75,6 +75,7 @@ struct SettingsPage: View {
                 StyleSection(style: $style)
                 if Buzz.possible { Section { NavigationLink { BuzzPage() } label: { Label("רטט", systemImage: "iphone.radiowaves.left.and.right") } } }
                 Section {
+                    NavigationLink { GeminiPage() } label: { Label("תרגום כתוביות", systemImage: "character.bubble") }
                     NavigationLink { AlertsPage() } label: { Label("התראות", systemImage: "bell") }
                     NavigationLink { BackupPage() } label: { Label("גיבוי", systemImage: "externaldrive") }
                 }

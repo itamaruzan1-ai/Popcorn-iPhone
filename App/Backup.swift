@@ -18,7 +18,7 @@ struct Backup: Codable {
     var choices: Data?
 
     private static let kept = ["watchKind", "shelfOrder", "shelfHidden", "filterOrder", "filterHidden", "subtitleLanguage", "subtitleStyle", "autoNext", "autoSource", "autoSync", "autoFloat", "playBehind",
-                               "originalSound", "mostLines", "mostLinesMobile", "jump", "smartSources", "smartWait", "preferImax", "dubOverPicture", "sourceRules", Ahead.seriesKey, Ahead.filmsKey]
+                               "originalSound", "mostLines", "mostLinesMobile", "jump", "smartSources", "smartWait", "preferImax", "dubOverPicture", "autoTranslate", "sourceRules", Ahead.seriesKey, Ahead.filmsKey]
 
     @MainActor static func now() -> Backup {
         let d = UserDefaults.standard, all = d.dictionaryRepresentation()
