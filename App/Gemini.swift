@@ -106,7 +106,8 @@ final class Gemini: ObservableObject {
             switch code {
             case 200: return try Self.answer(a)
             case 400 where !plain && String(decoding: a, as: UTF8.self).lowercased().contains("thinking"): plain = true
-            case 400, 401, 403: throw Trouble.key
+            case 400: throw String(decoding: a, as: UTF8.self).lowercased().contains("api key") ? Trouble.key : Trouble.strange
+            case 401, 403: throw Trouble.key
             case 429:
                 // Too many in a minute passes by itself; the allowance of a day doesn't.
                 let day = String(decoding: a, as: UTF8.self).lowercased().contains("perday")

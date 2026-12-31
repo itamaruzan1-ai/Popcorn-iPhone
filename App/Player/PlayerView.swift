@@ -1408,7 +1408,7 @@ private struct WordsMenu: View {
                     on: model.picked == s, tag: s.id == model.advised && !whole ? "מומלץ" : nil) { model.pick(s) }
         }
         if model.canTranslate {
-            MenuRow(name: "תרגום לעברית", more: model.translating.map { "מתרגם… \(Int($0 * 100))%" } ?? Gemini.shared.on ? "עם Gemini, מתוך האנגלית" : "אוטומטי, מתוך האנגלית", on: false) { model.translate() }
+            MenuRow(name: "תרגום לעברית", more: model.translating.map { "מתרגם… \(Int($0 * 100))%" } ?? (Gemini.shared.on ? "עם Gemini, מתוך האנגלית" : "אוטומטי, מתוך האנגלית"), on: false) { model.translate() }
         }
         if !model.vetted, count < 12 {
             HStack(spacing: 9) {
