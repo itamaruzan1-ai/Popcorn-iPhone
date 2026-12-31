@@ -96,6 +96,7 @@ final class PlayerModel: ObservableObject {
     private var searching: Task<Void, Never>?   // for the words that fit best
     private var compared = 0                      // how often others were compared with what is heard
     private var plainCues: [Cue] = []           // as they are in the file
+    private var placed: [Int]?                  // which line of the file each of `cues` is, once they were put in time
     private var timeline: (id: String, lines: [Timeline.Reference])?
     private var fitter: Task<Void, Never>?
     private var stalls: [Date] = []
@@ -1164,7 +1165,6 @@ final class PlayerModel: ObservableObject {
         guard let s = source, picked != nil, !plainCues.isEmpty else { return }
         fitter?.cancel()
         fitting = .working
-        let file = plainCues
         fitter = Task {
             if timeline?.id != s.id { timeline = (s.id, await Timeline.load(s.url, headers: s.headers)) }
             guard !Task.isCancelled, source == s, let lines = timeline?.lines else { return }
@@ -1173,8 +1173,14 @@ final class PlayerModel: ObservableObject {
                 fitting = .none("בסרטון הזה אין רשימת זמנים. הסנכרון ימשיך לפי מה שנשמע, תוך כדי צפייה.")
                 return
             }
-            let f = await Task.detached { Sync.fit(file, to: lines) }.value
-            guard !Task.isCancelled, source == s, plainCues == file else { return }
+            var file: [Cue], f: Sync.Fit?
+            repeat {
+                // More of the translation may come meanwhile. The times are found again, with the new words.
+                file = plainCues
+                let now = file
+                f = await Task.detached { Sync.fit(now, to: lines) }.value
+                guard !Task.isCancelled, source == s else { return }
+            } while plainCues != file
             if f == nil, !asked, !chosenWords, let p = picked {
                 fitting = .idle
                 return better(than: p) { Sync.fit($0, to: lines) != nil }
@@ -1187,6 +1193,7 @@ final class PlayerModel: ObservableObject {
             byHand = false
             delay = 0
             cues = f.cues
+            placed = f.order
             synced = true
             fitting = .done(f.shift)
             (engine as? MPVEngine)?.listen(nil)
@@ -1370,8 +1377,20 @@ final class PlayerModel: ObservableObject {
             // The one that is on the screen, or the one that fits this file best.
             var all = ranked("en"), found: (s: OuterSubtitle, cues: [Cue])?
             if let p = picked, let i = all.firstIndex(of: p) { all.insert(all.remove(at: i), at: 0) }
-            for s in all.prefix(6) where found == nil {
-                if let c = await read(s), tongue(s) == "en" { found = (s, c) }
+            // Of the good ones, the one that was made for this very version of the film: a translation keeps the times of what it was made from.
+            var times: [Timeline.Reference] = []
+            if Prefs.sync, let film = source {
+                if timeline?.id != film.id { let t = await Timeline.load(film.url, headers: film.headers); if source == film { timeline = (film.id, t) } }
+                if Task.isCancelled { return }
+                times = timeline?.lines ?? []
+            }
+            for s in all.prefix(6) {
+                if let c = await read(s), tongue(s) == "en" {
+                    if found == nil { found = (s, c) }
+                    if times.isEmpty { break }
+                    let now = times
+                    if await Task.detached(operation: { Sync.fit(c, to: now) != nil }).value { found = (s, c); break }
+                }
                 if Task.isCancelled { return }
             }
             guard let found, !found.cues.isEmpty else {
@@ -1434,7 +1453,7 @@ final class PlayerModel: ObservableObject {
         } else if picked == new {
             // In time already: only the words change.
             plainCues = done
-            if cues.count == done.count { cues = zip(cues, done).map { Cue(from: $0.from, to: $0.to, text: $1.text) } } else { cues = done; if Prefs.sync { fit() } }
+            if cues.count == done.count { cues = cues.enumerated().map { i, c in Cue(from: c.from, to: c.to, text: done[placed?[i] ?? i].text) } } else { cues = done; if Prefs.sync { fit() } }
         }
     }
     /// From what is said now to the end, and the beginning last.
@@ -1521,6 +1540,7 @@ final class PlayerModel: ObservableObject {
         if let s, !chosenWords { advised = s.id }
         cues = []
         plainCues = []
+        placed = nil
         fitter?.cancel()
         fitting = .idle
         clock.words = ""

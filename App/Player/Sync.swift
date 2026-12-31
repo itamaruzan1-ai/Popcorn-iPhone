@@ -32,6 +32,7 @@ extension Sync {
     struct Fit: Sendable {
         let cues: [Cue]
         let share: Double           // how many of the lines begin together with one inside the video
+        let order: [Int]            // which line of the file each of them is
         let shift: Double           // how far they were moved, in the middle of the film
     }
 
@@ -71,12 +72,14 @@ extension Sync {
             let a = sure[r - 1], b = sure[r], p = (t - a.at + a.by) / max(0.01, b.at - b.by - a.at + a.by)
             return abs(a.by - b.by) < 0.5 ? a.by + (b.by - a.by) * min(1, max(0, p)) : p < 0.5 ? a.by : b.by
         }
-        let out = run.map { c -> Cue in let d = by(c.from); return Cue(from: max(0, c.from + d), to: max(0.1, c.to + d), text: c.text) }.sorted { $0.from < $1.from }
+        let placed = run.enumerated().map { i, c -> (i: Int, c: Cue) in let d = by(c.from); return (i, Cue(from: max(0, c.from + d), to: max(0.1, c.to + d), text: c.text)) }
+            .sorted { ($0.c.from, $0.i) < ($1.c.from, $1.i) }
+        let out = placed.map(\.c)
         var i = 0, hit = 0
         for c in out {
             while i + 1 < starts.count, abs(starts[i + 1] - c.from) <= abs(starts[i] - c.from) { i += 1 }
             if abs(starts[i] - c.from) <= 0.4 { hit += 1 }
         }
-        return Fit(cues: out, share: Double(hit) / Double(max(1, min(out.count, starts.count))), shift: sure[sure.count / 2].by)
+        return Fit(cues: out, share: Double(hit) / Double(max(1, min(out.count, starts.count))), order: placed.map(\.i), shift: sure[sure.count / 2].by)
     }
 }
