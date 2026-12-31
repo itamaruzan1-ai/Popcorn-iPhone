@@ -516,7 +516,7 @@ final class PlayerModel: ObservableObject {
     /// Its own text says that it has only another language.
     private func otherSound(_ s: Source) -> Bool {
         if !original.isEmpty, Self.wrongSound.contains(Self.mark(of: s)) { return true }       // the owner heard it
-        Prefs.original && !wanted(s) && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
+        return Prefs.original && !wanted(s) && !original.isEmpty && !s.facts.tongues.isEmpty && !s.facts.tongues.contains(original) && !s.facts.tongues.contains("*")
     }
 
     /// The next source to play, or none as long as it is worth waiting for a better add-on.
