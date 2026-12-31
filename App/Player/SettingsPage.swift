@@ -73,6 +73,7 @@ struct SettingsPage: View {
                     }
                 }
                 StyleSection(style: $style)
+                if Buzz.possible { Section { NavigationLink { BuzzPage() } label: { Label("רטט", systemImage: "iphone.radiowaves.left.and.right") } } }
                 Section {
                     NavigationLink { TVPage() } label: {
                         HStack { Label("המכשירים שלי", systemImage: "ipad.and.iphone"); Spacer(); Text(link.others.isEmpty ? "" : "\(link.others.count)").foregroundStyle(.secondary) }
@@ -111,7 +112,7 @@ struct SettingsPage: View {
             do {
                 try await store.add(address)
                 address = ""
-                Haptics.strong()
+                Buzz.shared.play(.success)
             } catch { trouble = error.localizedDescription }
             busy = false
         }

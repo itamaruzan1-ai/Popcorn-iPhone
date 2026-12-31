@@ -46,21 +46,6 @@ enum Pad {
     }
 }
 
-enum Haptics {
-    private static let light = UIImpactFeedbackGenerator(style: .light)
-    private static let rigid = UIImpactFeedbackGenerator(style: .rigid)
-    private static let heavy = UIImpactFeedbackGenerator(style: .medium)
-    private static let select = UISelectionFeedbackGenerator()
-    private static let soft = UIImpactFeedbackGenerator(style: .soft)
-
-    private static var on: Bool { Store.shared.haptics }
-    static func tap() { if on { light.impactOccurred() } }
-    static func tick() { if on { select.selectionChanged() } }
-    static func strong() { if on { heavy.impactOccurred() } }
-    static func pop(_ strength: Double) { if on { soft.impactOccurred(intensity: strength) } }
-    static func click() { if on { rigid.impactOccurred(intensity: 0.7) } }
-}
-
 struct Poster: View {
     let url: URL?
     /// How wide it is shown. The picture is fetched sharp enough for that on this screen, whatever size the address names.

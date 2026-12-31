@@ -553,7 +553,7 @@ struct TVPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { link.look(true) }
         .onDisappear { link.look(false) }
-        .onChange(of: link.joined) { _, _ in good = true; said = "מחובר"; Haptics.strong() }
+        .onChange(of: link.joined) { _, _ in good = true; said = "מחובר"; Buzz.shared.play(.success) }
     }
 
     private func pair() {

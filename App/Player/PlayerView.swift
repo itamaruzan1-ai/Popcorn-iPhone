@@ -382,7 +382,7 @@ struct PlayerPage: View {
             before = model.rate
             fast = true
             model.rate = 2
-            Haptics.strong()
+            Buzz.shared.play(.hold)
             withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { press = LongPress(at: at) }
         case .slide(let by):
             // Held and pulled down: it stays at double speed also without the finger. To the side: slower or faster.
@@ -393,11 +393,11 @@ struct PlayerPage: View {
             let pull = min(1, max(0, (by.y - high - 4) / way))
             withAnimation(.interactiveSpring(response: 0.16, dampingFraction: 0.86)) { press?.high = high; press?.pull = pull }
             // A small tick at every dot.
-            if pull < 1, Int(pull * 6) != Int(was * 6) { Haptics.tick() }
+            if pull < 1, Int(pull * 6) != Int(was * 6) { Buzz.shared.play(.notch(pull)) }
             if pull >= 1 {
                 model.rate = 2
                 fastLocked = true
-                Haptics.strong()
+                Buzz.shared.play(.lock)
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.5)) { press?.shut = true }
                 // One sees it close, and then only the small sign is left.
                 Task {
@@ -408,9 +408,9 @@ struct PlayerPage: View {
             }
             guard pull < 0.2, abs(by.x) > 50, abs(by.x) > abs(by.y) * 2 else { return }
             let v = min(4, max(0.5, 2 + (by.x / 45).rounded() * 0.25))
-            if v != model.rate { Haptics.tick(); model.rate = v }
+            if v != model.rate { Buzz.shared.play(.notch(0.4)); model.rate = v }
         case .pinch(let on):
-            if model.filled != on { Haptics.tick(); model.filled = on; model.say(on ? "ממלא את המסך" : "התמונה המלאה") }
+            if model.filled != on { Buzz.shared.play(.notch(0.7)); model.filled = on; model.say(on ? "ממלא את המסך" : "התמונה המלאה") }
         case .drag(let from, let by, let first): drag(from, by, first, size)
         default: break
         }
@@ -420,7 +420,7 @@ struct PlayerPage: View {
     private static func way(_ y: CGFloat, _ size: CGSize) -> CGFloat { min(78, max(28, size.height - y - 30)) }
 
     private func hop(_ sign: Double) {
-        Haptics.click()
+        Buzz.shared.play(.hop(forward: sign > 0))
         let same = flash?.forward == (sign > 0)
         let seconds = (same ? flash?.seconds ?? 0 : 0) + Prefs.jump, id = (flash?.id ?? 0) + 1
         withAnimation(.easeOut(duration: 0.15)) { flash = (sign > 0, seconds, id) }
@@ -902,14 +902,14 @@ private struct SeekBar: View {
             // The lines between the steps give a little on the way back, so they don't flicker.
             var s = 0
             for (i, start) in Self.starts.enumerated() where above > start - (step > i ? 10 : 0) { s = i + 1 }
-            if s != step { step = s; Haptics.click() }
+            if s != step { step = s; Buzz.shared.play(.notch(0.9)) }
             let perPoint = length / Double(width)
             // The finest step is about a second per point, however long the film is.
             let wanted = [1, 0.5, 0.25, min(0.12, 0.8 / max(0.1, perPoint))][step]
             gain += (wanted - gain) * 0.5
             let was = held ?? clock.time, to = min(length - 1, max(0, was + Double(across) * perPoint * gain))
             let notch: Double = step == 3 ? 10 : step == 0 ? 300 : 60
-            if Int(to / notch) != Int(was / notch) { Haptics.tick() }
+            if Int(to / notch) != Int(was / notch) { Buzz.shared.play(.notch(0.15)) }
             held = to
             peek(to)
         case .left(let done):

@@ -289,6 +289,7 @@ final class PlayerModel: ObservableObject {
 
     /// By hand. The same add-on, and the same kind of sound, goes on in the next episodes.
     func take(_ s: Source) {
+        moment = s.facts.dub && source?.facts.dub != true ? .hebrew : nil
         hand = (s.from, s.facts.dub)
         patience?.cancel()
         // A dubbed file from the list gets the better picture too. Only who goes back from that picture to the file itself wants it as it is.
@@ -364,6 +365,7 @@ final class PlayerModel: ObservableObject {
     private func speak(_ t: Track, _ l: String?) {
         voice = l
         pick(t)
+        Buzz.shared.play(l == "he" ? .hebrew : .original)
     }
 
     // MARK: the Hebrew dub
@@ -371,6 +373,8 @@ final class PlayerModel: ObservableObject {
     private var undubbed: Source?               // what played before the dub, to go back to
     /// What the owner asked for, said while it loads. It isn't "another try".
     @Published private(set) var way: String?
+    /// What the hand feels when it begins, instead of the usual landing.
+    private(set) var moment: Buzz.Pattern?
     var isDubbed: Bool { mixed || source?.facts.dub == true }
     /// The picture of one file with the Hebrew of another.
     @Published private(set) var mix: Mix?
@@ -392,6 +396,7 @@ final class PlayerModel: ObservableObject {
         take(s)
         unmixed.remove(s.id)
         way = "עובר לדיבוב עברי…"
+        moment = .hebrew
         // It was already found where these two meet: the picture stays, and only the voices change.
         if let there, Prefs.mix, case .fits(let later)? = Mix.known(there, s) { put(Mix(film: there, voice: s, later: later), at: at) }
     }
@@ -401,6 +406,7 @@ final class PlayerModel: ObservableObject {
             mix = nil
             take(film)
             way = "חוזר לשמע המקורי…"
+            moment = .original
             return
         }
         let there = undubbed.flatMap { u in sources.first { $0.id == u.id && !failed.contains($0.id) } }
@@ -408,6 +414,7 @@ final class PlayerModel: ObservableObject {
         guard let s = there ?? plan.lazy.compactMap({ self.pick($0, dubs: false) }).first else { return say("לא נמצא מקור עם השמע המקורי") }
         take(s)
         way = "חוזר לשמע המקורי…"
+        moment = .original
     }
 
     // MARK: the dub over a better picture
@@ -450,6 +457,7 @@ final class PlayerModel: ObservableObject {
         mix = m
         hand = (m.voice.from, true)         // the next episodes go on in Hebrew
         play(m.film, from: max(0, at), chosen: true)
+        moment = .hebrew
         way = m.film.facts.lines == 2160 ? "אותו דיבוב, עכשיו על תמונת 4K…" : "אותו דיבוב, על תמונה טובה יותר…"
     }
 
@@ -895,7 +903,17 @@ final class PlayerModel: ObservableObject {
             if Date().timeIntervalSince(begun) < 0.15, l == lastNotice { return }
             if isNotice(l) { lastNotice = l; return passNotice() }
             if l > 0 { length = l }
-            if stage == .starting && l > 0 { stage = .on }
+            if stage == .starting && l > 0 {
+                stage = .on
+                if let m = moment {
+                    // Together with the poster, which lands on the film.
+                    Task {
+                        try? await Task.sleep(nanoseconds: 850_000_000)
+                        if case .hebrew = m, !isDubbed {} else { Buzz.shared.play(m) }     // the dubbed file didn't open and another one did
+                        moment = nil
+                    }
+                }
+            }
             guardian?.cancel()
             own()
             tellPhone()

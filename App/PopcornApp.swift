@@ -29,6 +29,5 @@ struct PopcornApp: App {
 final class Store: Sendable {
     static let shared = Store()
     let tmdbKey = "cec4c021a8399b5679d58056647adc22"
-    let haptics = true
     let liquidGlass = true
 }

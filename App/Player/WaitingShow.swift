@@ -51,7 +51,9 @@ struct WaitingShow: View {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if logo == nil { withAnimation(.easeOut(duration: 0.3)) { named = true } }
         }
+        .onChange(of: trouble != nil) { _, bad in if bad { Buzz.shared.play(.failure) } }
         .onAppear {
+            Buzz.shared.warm()
             world.pot = true
             world.potLeft = 0.37            // the crank is only on the right
             world.simmering = !hot
@@ -61,7 +63,7 @@ struct WaitingShow: View {
             guard on else { world.simmering = true; return }
             start = Date()
             world.boil()
-            Haptics.pop(1)
+            Buzz.shared.play(.boil)
         }
         .task(id: model.stage == .on) {
             guard model.stage == .on else {
@@ -69,7 +71,7 @@ struct WaitingShow: View {
                 return
             }
             finale = Date()
-            Haptics.strong()
+            Buzz.shared.play(.finale(landing: model.moment == nil))
             do {
                 try await Task.sleep(nanoseconds: 850_000_000)
                 turn()
@@ -232,8 +234,9 @@ struct WaitingShow: View {
         world.advance(to: now, width: Double(size.width), height: Double(size.height), poster: place(size).pot)
         let events = world.takeEvents()
         guard finale == nil, events.popped + events.landed > 0 else { return }
-        let fade = exp(-now.timeIntervalSince(start) * 0.3), strength = !hot ? 0.4 : events.landed > 0 ? 0.7 : fade > 0.1 ? 0.6 * fade : 0
-        if strength > 0 { DispatchQueue.main.async { Haptics.pop(strength) } }
+        let fade = exp(-now.timeIntervalSince(start) * 0.3), strength = !hot ? 0.4 : fade > 0.1 ? 0.25 + 0.5 * fade : 0, landed = events.landed > 0
+        // Strong at first and then less and less, until only those that fall on something are felt.
+        if landed || strength > 0 { DispatchQueue.main.async { Buzz.shared.play(landed ? .landed : .pop(strength)) } }
     }
 
     // MARK: keys
