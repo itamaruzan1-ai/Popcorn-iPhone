@@ -114,7 +114,7 @@ final class TVLink: ObservableObject {
 
     private func ask(_ question: [String: Any], _ lock: Lock, at device: String, wait: Double) async throws -> [String: Any] {
         let body = try JSONSerialization.data(withJSONObject: question)
-        let answer = try await Wire.talk(to: .service(name: device, type: "_popcorn._tcp", domain: "local.", interface: nil), wait: wait) { hello in
+        let answer = try await Wire.talk(to: device, wait: wait) { hello in
             guard let h = try? JSONSerialization.jsonObject(with: hello) as? [String: Any], h["app"] as? String == "popcorn",
                   let hi = (h["hi"] as? String).flatMap({ Data(base64Encoded: $0) }) else { throw Trouble.silent }
             let key: SymmetricKey, head: Data
@@ -303,7 +303,7 @@ final class TVLink: ObservableObject {
         if let w = words { q["words"] = ["url": w.url.absoluteString, "lang": w.language, "name": w.name ?? "", "addon": w.addon, "delay": delay] as [String: Any] }
         _ = try await ask("play", q, of: to, wait: 4)
         now = Now(device: to, match: m, episode: episode, at: at ?? 0, paused: false)
-        if to.kind == .tv { TVIsland.shared.begin(m, episode) }
+        if to.kind == .tv { TVIsland.shared.begin(m, episode, at: at ?? 0); TVPlay.shared.sent(m, episode) }
     }
 
     /// The film goes on here, from the same moment, and stops there.
@@ -320,6 +320,9 @@ final class TVLink: ObservableObject {
                                on: n["on"] as? Bool ?? true, more: n["more"] as? Bool ?? false))
         } catch Trouble.other(_) { return .nothing } catch { return .silent }
     }
+
+    /// It ended there.
+    func gone() { if now != nil { now = nil } }
 
     func take() async throws {
         guard let there = now?.device else { return }
@@ -446,7 +449,26 @@ private enum Wire {
 
     typealias Reply = (Data, @Sendable (Data) throws -> Data)
 
-    static func talk(to end: NWEndpoint, wait: Double, _ answer: @escaping @Sendable (Data) throws -> Reply) async throws -> Data {
+    /// Where a device was found. Looking for its name again before every question takes long on a weak Wi-Fi.
+    private static let book = Book()
+    private actor Book {
+        private var known: [String: NWEndpoint] = [:]
+        subscript(_ n: String) -> NWEndpoint? { known[n] }
+        func put(_ n: String, _ e: NWEndpoint?) { known[n] = e }
+    }
+    static func talk(to name: String, wait: Double, _ answer: @escaping @Sendable (Data) throws -> Reply) async throws -> Data {
+        let start = Date()
+        if let there = await book[name] {
+            // The device may have another address by now, or none: then it is looked for by its name.
+            do { return try await talk(to: there, wait: min(wait, 4), learn: nil, answer) } catch TVLink.Trouble.silent {
+                await book.put(name, nil)
+                guard Date().timeIntervalSince(start) < 3.5 || wait > 5 else { throw TVLink.Trouble.silent }
+            }
+        }
+        return try await talk(to: .service(name: name, type: "_popcorn._tcp", domain: "local.", interface: nil), wait: wait, learn: name, answer)
+    }
+
+    private static func talk(to end: NWEndpoint, wait: Double, learn: String?, _ answer: @escaping @Sendable (Data) throws -> Reply) async throws -> Data {
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = Int(min(wait, 8))
         tcp.noDelay = true
@@ -455,6 +477,7 @@ private enum Wire {
         return try await withThrowingTaskGroup(of: Data.self) { group in
             group.addTask {
                 try await ready(c)
+                if let learn, let at = c.currentPath?.remoteEndpoint, case .hostPort = at { await book.put(learn, at) }
                 let (m, open) = try answer(try await read(c))
                 try await write(c, m)
                 return try open(try await read(c))
@@ -615,42 +638,3 @@ struct TVPage: View {
 // MARK: - "it plays on the TV"
 
 /// A line above the page while something plays on another device: one tap, and it goes on here.
-struct TVNowBar: View {
-    @ObservedObject private var link = TVLink.shared
-    @State private var hidden: String?
-    @State private var busy = false
-
-    var body: some View {
-        if let n = link.now, hidden != key(n) {
-            HStack(spacing: 12) {
-                Image(systemName: n.device.icon).font(.system(size: 17, weight: .semibold))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(n.device.kind == .tv ? "מתנגן בטלוויזיה" : "מתנגן ב\(n.device.title)").font(.caption2).foregroundStyle(.white.opacity(0.65))
-                    Text([n.match.title, n.episode?.label].compactMap { $0 }.joined(separator: " · ")).font(.subheadline.weight(.semibold)).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Button(action: take) {
-                    if busy { ProgressView().tint(.black).frame(width: 70) } else { Text("להמשיך כאן").font(.footnote.weight(.bold)) }
-                }
-                .foregroundStyle(.black).padding(.horizontal, 12).frame(height: 32).background(Capsule().fill(.white)).disabled(busy)
-                Button { withAnimation { hidden = key(n) } } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).frame(width: 28, height: 32) }.foregroundStyle(.white.opacity(0.7))
-                    .accessibilityLabel("הסתרה")
-            }
-            .foregroundStyle(.white)
-            .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(white: 0.15)))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 0.7))
-            .padding(.horizontal, 14)
-            .frame(maxWidth: 560)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-    private func key(_ n: TVLink.Now) -> String { n.match.id + (n.episode?.id ?? "") }
-    private func take() {
-        busy = true
-        Task {
-            do { try await TVLink.shared.take() } catch { await TVLink.shared.sync() }
-            busy = false
-        }
-    }
-}

@@ -55,6 +55,7 @@ private struct PlayerHost: ViewModifier {
             }
             .fullScreenCover(item: $center.request) { PlayerPage(request: $0) }
             .sheet(isPresented: $center.settings) { SettingsPage() }
+            .modifier(TVRemoteHost())
             .alert("עוד אין תוספים", isPresented: Binding(get: { center.noAddons != nil }, set: { if !$0 { center.noAddons = nil } }), presenting: center.noAddons) { m in
                 Button("הוספת תוסף") { center.settings = true }
                 Button("פתיחה ב-Nuvio") { Handoff.shared.toPhone(m) }

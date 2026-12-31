@@ -30,9 +30,8 @@ enum Routes {
                 center.go(PlayRequest(match: m, episode: e))
             }
         default:
-            // A tap on the small remote opens the large one, and that one brings its own to the island.
-            guard let remote = URL(string: "gabrielshalat://remote") else { return }
-            UIApplication.shared.open(remote) { opened in if opened { TVIsland.shared.end() } }
+            // A tap on the small remote in the island opens the one here.
+            TVPlay.shared.open = true
         }
     }
 

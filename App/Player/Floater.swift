@@ -450,7 +450,7 @@ final class FramePress: @unchecked Sendable {
 
     /// Drawn once for as long as they stay.
     private func picture() -> CGImage? {
-        let key = "\(size)|\(style.letters)\(style.strength)|\(words)"
+        let key = "\(size)|\(style.letters)\(style.strength)|\(style.outline ?? 1)|\(words)"
         if let d = drawn, d.key == key { return d.image }
         let points = Double(min(shape.height, shape.width * 9 / 16)) * 0.072 * size, line = NSMutableParagraphStyle()
         line.alignment = .center
@@ -458,7 +458,6 @@ final class FramePress: @unchecked Sendable {
         // White on the scale of a film with a wide range would be as bright as the sun.
         let white = UIColor(white: shape.pq ? 0.6 : shape.hlg ? 0.75 : 1, alpha: 1)
         let looks: [NSAttributedString.Key: Any] = [.font: style.font(points), .foregroundColor: white, .paragraphStyle: line]
-        let edge = looks.merging([.strokeColor: UIColor.black, .strokeWidth: 16.0, .foregroundColor: UIColor.black]) { $1 }
         let room = CGSize(width: Double(shape.width) * 0.94, height: Double(shape.height) * 0.7)
         let text = NSAttributedString(string: words, attributes: looks)
         let need = text.boundingRect(with: room, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
@@ -466,9 +465,15 @@ final class FramePress: @unchecked Sendable {
         let f = UIGraphicsImageRendererFormat()
         f.scale = 1
         f.opaque = false
-        let i = UIGraphicsImageRenderer(size: all, format: f).image { _ in
+        let i = UIGraphicsImageRenderer(size: all, format: f).image { ctx in
             let r = CGRect(origin: CGPoint(x: 0, y: points * 0.2), size: CGSize(width: all.width, height: all.height))
-            NSAttributedString(string: words, attributes: edge).draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            // The same thin edge and soft shade as over the large picture, and not a line drawn around the letters.
+            let edge = style.outline ?? 1, k = points / 25
+            for (dark, radius) in [(0.4 * min(1, edge), 5 * edge), (min(1, 0.6 * edge), 1.2 * edge), (min(1, 0.9 * edge), 0.8 * edge)] where edge > 0 {
+                ctx.cgContext.setShadow(offset: .zero, blur: 2 * radius * k, color: UIColor.black.withAlphaComponent(dark).cgColor)
+                text.draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            }
+            ctx.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
             text.draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         }.cgImage
         if let i { drawn = (key, i) }

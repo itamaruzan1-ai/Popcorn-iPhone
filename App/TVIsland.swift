@@ -21,8 +21,9 @@ final class TVIsland {
     var wanted: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
     /// Right when it is sent: later the app may no longer be on the screen, and iOS wouldn't let it begin.
-    func begin(_ m: MediaMatch, _ e: Episode?) {
+    func begin(_ m: MediaMatch, _ e: Episode?, at: Double = 0) {
         end()
+        sent = (at, Watched.shared.entries[m.id]?.spots[Watched.part(e)]?.length ?? 0)
         guard wanted, UIApplication.shared.applicationState != .background else { return }
         began = Date()
         film = m.id
@@ -31,6 +32,7 @@ final class TVIsland {
         activity = a
         last = s
         picture(m)
+        quiet(true)
         follow()
     }
 
@@ -81,21 +83,36 @@ final class TVIsland {
                 guard let self, self.activity != nil else { return }
                 try? await Task.sleep(nanoseconds: self.last?.waiting == true ? 3_000_000_000 : 15_000_000_000)
                 guard !Task.isCancelled else { return }
-                self.quiet(UIApplication.shared.applicationState == .background)
+                self.quiet(true)
                 switch await TVLink.shared.act("") {
                 case .on(let n):
                     silent = 0
                     await self.show(n)
                 case .nothing:
                     // It takes a moment until the TV opens the film.
-                    if Date().timeIntervalSince(self.began) > 25 { return self.end() }
+                    if Date().timeIntervalSince(self.began) > 60 { return self.end() }
                 case .silent:
+                    // A weak Wi-Fi is no reason to leave: what is known goes on by its own clock.
                     silent += 1
-                    if silent > 8 { return self.end() }
+                    if silent == 3 { await self.guess() }
+                    if silent > (self.last?.waiting == true ? 40 : 60) { return self.end() }
                 }
             }
         }
     }
+
+    /// The TV said that it plays, and since then nothing is heard. From how it was sent it is known about where it is.
+    private func guess() async {
+        guard var s = last, s.waiting, sent.length > 0 else { return }
+        let start = began.addingTimeInterval(8 - sent.at)
+        s.waiting = false
+        s.start = start
+        s.end = start.addingTimeInterval(sent.length)
+        s.left = max(0, Int(s.end.timeIntervalSinceNow))
+        s.progress = Self.part(s, Date())
+        await put(s)
+    }
+    private var sent: (at: Double, length: Double) = (0, 0)
 
     private func show(_ n: TVLink.Playing) async {
         guard activity != nil else { return }
@@ -129,7 +146,8 @@ final class TVIsland {
             silence = nil
             return
         }
-        guard silence == nil else { return }
+        // Closing a film here ends every sound of the app, this one too.
+        if let s = silence, s.isPlaying { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         silence = try? AVAudioPlayer(data: Self.nothing)
