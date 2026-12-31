@@ -570,14 +570,14 @@ final class PlayerModel: ObservableObject {
         }?.element
     }
 
-    /// What was seen to come through, on Wi-Fi and outside it apart, and from each kind of add-on: Telegram may be the slow one, not the network. Kept for a day.
+    /// What was seen to come through, on Wi-Fi and outside it apart, and from each kind of add-on: Telegram may be the slow one, not the network. Kept for a few hours.
     private static func carries(_ k: AddonKind) -> Double? {
-        let d = UserDefaults.standard, k = (NetState.shared.mobile ? "carries.mobile." : "carries.wifi.") + k.rawValue
-        guard let at = d.object(forKey: k + ".at") as? Date, Date().timeIntervalSince(at) < 86400 else { return nil }
+        let d = UserDefaults.standard, k = (NetState.shared.mobile ? "carries2.mobile." : "carries2.wifi.") + k.rawValue
+        guard let at = d.object(forKey: k + ".at") as? Date, Date().timeIntervalSince(at) < 4 * 3600 else { return nil }
         return d.object(forKey: k) as? Double
     }
     private static func carried(_ v: Double, _ k: AddonKind) {
-        let d = UserDefaults.standard, k = (NetState.shared.mobile ? "carries.mobile." : "carries.wifi.") + k.rawValue
+        let d = UserDefaults.standard, k = (NetState.shared.mobile ? "carries2.mobile." : "carries2.wifi.") + k.rawValue
         d.set(v, forKey: k)
         d.set(Date(), forKey: k + ".at")
     }
@@ -594,7 +594,10 @@ final class PlayerModel: ObservableObject {
         guard let k = source?.kind, measured >= 8, Date().timeIntervalSince(told) > 10 else { return }
         told = Date()
         if net == .weak, clock.buffered - clock.time > 45 { net = .fine; engine?.patient(4) }
-        Self.carried(Self.carries(k).map { $0 * 0.6 + clock.speed * 0.4 } ?? clock.speed, k)
+        // With much ahead the film takes only what it needs, and that says nothing about what could come: a film in 1080p would then forbid every 4K.
+        let known = Self.carries(k)
+        if clock.buffered - clock.time > 15, clock.speed < known ?? .infinity { return }
+        Self.carried(known.map { $0 * 0.6 + clock.speed * 0.4 } ?? clock.speed, k)
     }
     /// 0: it will stop, 1: just enough, 2: more than enough.
     var health: Int {
