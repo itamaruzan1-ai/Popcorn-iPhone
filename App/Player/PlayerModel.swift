@@ -928,7 +928,7 @@ final class PlayerModel: ObservableObject {
             if stage == .on { if on { watchOver(net == .weak ? 90 : 40) } else { guardian?.cancel(); waits = 0 } }
         case .paused(let on):
             paused = on
-            UIApplication.shared.isIdleTimerDisabled = !on          // while it is paused the screen may go dark
+            UIApplication.shared.isIdleTimerDisabled = !on && engine != nil          // while it is paused the screen may go dark
             last = Date()
             if on { guardian?.cancel(); Watched.shared.save() } else { own() }
             tellPhone()
