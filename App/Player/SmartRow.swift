@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The smart translation in the list of subtitles. It is a thing of its own, so it has a look of its own: color only in the frame and in the logo,
-/// and movement only while something is being made.
+/// The smart translation in the list of subtitles. White until it is turned on, and then its colors light up, in the frame and in the logo.
+/// It moves only while something is being made.
 struct SmartRow: View {
     @ObservedObject var model: PlayerModel
     let makers: () -> Void
@@ -14,6 +14,7 @@ struct SmartRow: View {
     private var maker: Maker { model.maker }
     private var making: PlayerModel.Making { model.making(maker) }
     private var on: Bool { model.wears(maker) }
+    private var lit: Bool { model.lit(maker) }
     private var works: Bool { if case .working = making { return true }; return making == .preparing }
     private var line: String {
         switch making {
@@ -35,12 +36,17 @@ struct SmartRow: View {
                 model.smart()
             } label: {
                 HStack(spacing: 11) {
-                    Image(maker.icon).resizable().scaledToFit().frame(width: 26, height: 26)
+                    ZStack {
+                        Image(maker.plain).resizable().scaledToFit().opacity(lit ? 0 : 1)
+                        Image(maker.icon).resizable().scaledToFit().opacity(lit ? 1 : 0).scaleEffect(lit || still ? 1 : 0.6)
+                    }
+                    .frame(width: 26, height: 26)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text("תרגום חכם לעברית").font(.system(size: 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
                             if maker == .gemini { Text("AI").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white).padding(.horizontal, 5).frame(height: 14)
-                                    .background(Capsule().fill(LinearGradient(colors: [maker.colors[0], maker.colors[1], maker.colors[2]], startPoint: .leading, endPoint: .trailing)).opacity(0.9)) }
+                                    .background(Capsule().fill(LinearGradient(colors: [maker.colors[0], maker.colors[1], maker.colors[2]], startPoint: .leading, endPoint: .trailing)).opacity(lit ? 0.9 : 0))
+                                    .background(Capsule().fill(.white.opacity(lit ? 0 : 0.18))) }
                         }
                         Text(line).font(.system(size: 12)).foregroundStyle(.white.opacity(0.62)).lineLimit(1).minimumScaleFactor(0.75)
                             .contentTransition(.numericText()).animation(.easeOut(duration: 0.25), value: line)
@@ -63,13 +69,14 @@ struct SmartRow: View {
             .accessibilityLabel("החלפת מנוע התרגום")
         }
         .frame(height: 56)
-        .background { shape.fill(.black.opacity(0.35)); shape.fill(maker.colors[1].opacity(on ? 0.13 : 0.08)) }
+        .background { shape.fill(.black.opacity(0.35)); shape.fill(maker.colors[1].opacity(lit ? 0.13 : 0)) }
         .overlay { edge }
         .scaleEffect(down ? 0.97 : 1)
         .animation(.spring(response: 0.28, dampingFraction: 0.7), value: down)
         .padding(.horizontal, 10).padding(.vertical, 5)
         .animation(.easeInOut(duration: 0.35), value: maker)
         .animation(.easeInOut(duration: 0.35), value: on)
+        .animation(still ? nil : .spring(response: 0.5, dampingFraction: 0.7), value: lit)
         .onAppear {
             model.askApple()
             guard !still, !works else { return }
@@ -80,7 +87,7 @@ struct SmartRow: View {
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
 
-    /// Quiet when it is only offered, whole when it is in use, and turning only while it is made.
+    /// White when it is only offered, in colors when it is in use, and turning only while it is made.
     @ViewBuilder private var edge: some View {
         let colors = maker.colors + [maker.colors[0]]
         ZStack {
@@ -89,7 +96,8 @@ struct SmartRow: View {
                     shape.strokeBorder(AngularGradient(colors: colors, center: .center, angle: .degrees(t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) * 60)), lineWidth: 1.5)
                 }
             } else {
-                shape.strokeBorder(AngularGradient(colors: colors, center: .center), lineWidth: 1.5).opacity(on ? 1 : 0.6)
+                shape.strokeBorder(.white.opacity(0.28), lineWidth: 1).opacity(lit ? 0 : 1)
+                shape.strokeBorder(AngularGradient(colors: colors, center: .center), lineWidth: 1.5).opacity(lit ? 1 : 0)
                     .shadow(color: maker.colors[1].opacity(on ? 0.55 : 0), radius: on ? 6 : 0)
             }
             // Once, when the list opens.
@@ -112,6 +120,7 @@ struct SmartRow: View {
                 Circle().trim(from: 0, to: max(0.03, p)).stroke(.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round)).rotationEffect(.degrees(-90)).animation(.easeOut(duration: 0.4), value: p)
             }
             .frame(width: 17, height: 17)
+            .environment(\.layoutDirection, .leftToRight)       // else it starts from below
         case .ready: if on { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).transition(.scale.combined(with: .opacity)) } else { Color.clear }
         case .failed: Image(systemName: "arrow.clockwise").font(.system(size: 14, weight: .bold))
         }
@@ -154,7 +163,7 @@ struct MakerMenu: View {
     private func possible(_ m: Maker) -> Bool { m == .gemini ? gemini.on : model.appleWorks != false }
     private func about(_ m: Maker) -> String {
         if m == .gemini, !gemini.on { return "צריך מפתח: הגדרות ← תרגום כתוביות" }
-        if m == .apple, model.appleWorks == false { return "לעברית צריך iOS 27" }
+        if m == .apple, model.appleWorks == false { return "לא זמין לעברית באייפון הזה" }
         if model.making(m) == .ready { return "כבר מוכן, עובר מיד" }
         return m.about
     }
@@ -168,7 +177,7 @@ struct MakerMenu: View {
                     close()
                 } label: {
                     HStack(spacing: 11) {
-                        Image(model.maker == m ? m.icon : m.plain).resizable().scaledToFit().frame(width: 24, height: 24)
+                        Image(model.lit(m) ? m.icon : m.plain).resizable().scaledToFit().frame(width: 24, height: 24)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(m.name).font(.system(size: 15, weight: .semibold))
                             Text(about(m)).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.8)

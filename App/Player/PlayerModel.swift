@@ -1416,7 +1416,7 @@ final class PlayerModel: ObservableObject {
             // A whole track inside the film is the best there is.
             guard !tracks.contains(where: { $0.kind == .subtitle && tongue($0) == "he" && !$0.partial }) else { return }
             if !Gemini.shared.on {
-                guard await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported else { return }
+                guard await ApplesOwn.status() != .unsupported else { return }
                 appleWorks = true
             }
             let none = noHebrew, p = picked, he = p.flatMap { files[$0.id] } ?? []
@@ -1471,13 +1471,18 @@ final class PlayerModel: ObservableObject {
     func making(_ m: Maker) -> Making { makings[m] ?? .idle }
     private var busy: Bool { makings.values.contains { if case .working = $0 { return true }; return $0 == .preparing } }
     /// Its words are on the screen, and all of them are here.
+    /// Its colors are on: it was asked for, and is being made or is on the screen.
+    func lit(_ m: Maker) -> Bool {
+        if case .working = making(m) { return true }
+        return making(m) == .preparing || (makes[m] != nil && picked == makes[m])
+    }
     func wears(_ m: Maker) -> Bool { making(m) == .ready && makes[m] != nil && picked == makes[m] }
     var canTranslate: Bool { mine == "he" && makes.isEmpty && !ranked("en").isEmpty }
     var showsSmart: Bool { mine == "he" && (!makes.isEmpty || !ranked("en").isEmpty) }
 
     func askApple() {
         guard appleWorks == nil else { return }
-        Task { appleWorks = await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported }
+        Task { appleWorks = await ApplesOwn.status() != .unsupported }
     }
     private func clearMaking() {
         run += 1
@@ -1520,7 +1525,7 @@ final class PlayerModel: ObservableObject {
         makings[m] = .preparing
         let mine = run
         translator = Task {
-            if appleWorks == nil { appleWorks = await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported }
+            if appleWorks == nil { appleWorks = await ApplesOwn.status() != .unsupported }
             if base == nil { base = await english() }
             guard mine == run, !Task.isCancelled else { return }
             guard let base, !base.cues.isEmpty else { return makings[m] = .failed("לא נמצאו כתוביות באנגלית") }
@@ -1542,7 +1547,10 @@ final class PlayerModel: ObservableObject {
                     guard mine == run, !Task.isCancelled else { return }
                     let why = error.localizedDescription
                     // None of Google's models answers: the phone's own goes on from the same line.
-                    if appleWorks == true {
+                    // Only when its language is here already: nothing of the system's may jump over the film by itself.
+                    if await ApplesOwn.status() == .installed {
+                        guard mine == run, !Task.isCancelled else { return }
+                        appleWorks = true
                         say(why + " ממשיך עם התרגום של אפל")
                         makings[.gemini] = .failed(why)
                         if let g = parts[.gemini], (parts[.apple]?.ready.count ?? 0) < g.ready.count { parts[.apple] = Part(done: g.done, ready: g.ready, mixed: true) }
@@ -1670,7 +1678,7 @@ final class PlayerModel: ObservableObject {
     private var toTranslate: Int?
     private func startApple() {
         toTranslate = run
-        if translation == nil { translation = .init(source: .init(identifier: "en"), target: .init(identifier: "he")) } else { translation?.invalidate() }
+        if translation == nil { translation = ApplesOwn.asked } else { translation?.invalidate() }
     }
     func translate(with session: TranslationSession) async {
         guard let mine = toTranslate, mine == run, let all = base?.cues else { return }

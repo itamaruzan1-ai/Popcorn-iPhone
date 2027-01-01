@@ -1,6 +1,7 @@
 import CryptoKit
 import Security
 import SwiftUI
+import Translation
 
 /// Hebrew subtitles by Gemini, with the owner's own key. It is told what the film is about and who is in it, and sees many lines together,
 /// so it knows who speaks to whom. Only the lines and the public facts of the film are sent.
@@ -207,6 +208,20 @@ final class Gemini: ObservableObject {
         SecItemDelete(query as CFDictionary)
         guard let k else { return }
         SecItemAdd(query.merging([kSecValueData as String: Data(k.utf8), kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 } as CFDictionary, nil)
+    }
+}
+
+/// The translator of the phone itself. Since iOS 26.4 it has two: a usual one, and one of Apple Intelligence, and the second is what is given to whoever
+/// doesn't say. Apple Intelligence isn't there when the phone is in Hebrew, so the usual one is always asked for.
+enum ApplesOwn {
+    private static let en = Locale.Language(identifier: "en"), he = Locale.Language(identifier: "he")
+    static func status() async -> LanguageAvailability.Status {
+        if #available(iOS 26.4, *) { return await LanguageAvailability(preferredStrategy: .lowLatency).status(from: en, to: he) }
+        return await LanguageAvailability().status(from: en, to: he)
+    }
+    static var asked: TranslationSession.Configuration {
+        if #available(iOS 26.4, *) { return .init(source: en, target: he, preferredStrategy: .lowLatency) }
+        return .init(source: en, target: he)
     }
 }
 
