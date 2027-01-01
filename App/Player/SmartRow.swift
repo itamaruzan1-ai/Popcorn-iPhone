@@ -8,7 +8,7 @@ struct SmartRow: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var sweep: CGFloat = -0.4
     @State private var down = false
-    @State private var held = Date.distantPast
+    @State private var held = false             // the long press opened the menu
     @State private var wait: Task<Void, Never>?
 
     private var maker: Maker { model.maker }
@@ -29,7 +29,7 @@ struct SmartRow: View {
         HStack(spacing: 0) {
             Button {
                 // The finger that is lifted after a long press is not a tap.
-                guard Date().timeIntervalSince(held) > 0.8 else { return }
+                if held { held = false; return }
                 wait?.cancel()
                 Haptics.tick()
                 model.smart()
@@ -121,10 +121,11 @@ struct SmartRow: View {
         down = on
         wait?.cancel()
         guard on else { return }
+        held = false
         wait = Task {
             try? await Task.sleep(nanoseconds: 420_000_000)
             guard !Task.isCancelled else { return }
-            held = Date()
+            held = true
             Buzz.shared.play(.press)
             makers()
         }
@@ -163,8 +164,6 @@ struct MakerMenu: View {
             ForEach(Maker.allCases) { m in
                 Button {
                     Haptics.click()
-                    // Chosen as the usual one too, when that is what was asked for.
-                    if usual == model.maker, usual != m, keeps { usual = m }
                     model.use(m)
                     close()
                 } label: {
@@ -185,7 +184,7 @@ struct MakerMenu: View {
                 .accessibilityAddTraits(model.maker == m ? .isSelected : [])
             }
             Rectangle().fill(.white.opacity(0.14)).frame(height: 0.7).padding(.horizontal, 15).padding(.vertical, 3)
-            Button { Haptics.tick(); keeps = true; usual = model.maker } label: {
+            Button { Haptics.tick(); usual = model.maker } label: {
                 HStack(spacing: 9) {
                     Image(systemName: usual == model.maker ? "checkmark.circle.fill" : "circle").font(.system(size: 16))
                     Text(usual == model.maker ? "ברירת המחדל" : "הגדר כברירת מחדל").font(.system(size: 13.5, weight: .medium))
@@ -201,5 +200,4 @@ struct MakerMenu: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.7).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.5), radius: 18, y: 6)
     }
-    @State private var keeps = false            // "the usual one" was touched here: what is chosen after it is the usual one
 }

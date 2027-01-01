@@ -1491,8 +1491,8 @@ final class PlayerModel: ObservableObject {
     func smart() {
         switch making(maker) {
         case .idle, .failed: translate()
-        case .preparing: break
-        case .working, .ready: if let n = makes[maker], picked != n { pick(n) }
+        case .preparing: wants = maker
+        case .working, .ready: if let n = makes[maker] { if picked != n { pick(n) } } else { wants = maker }
         }
     }
     func use(_ m: Maker) {
@@ -1509,7 +1509,7 @@ final class PlayerModel: ObservableObject {
 
     func translate() {
         let m = maker
-        switch making(m) { case .preparing, .working: wants = m; return; default: break }
+        switch making(m) { case .preparing, .working: return smart(); default: break }
         if m == .gemini, !Gemini.shared.on, appleWorks != true {
             guard appleWorks == nil else { return say("מוסיפים מפתח של Gemini בהגדרות ← תרגום כתוביות") }
         }
