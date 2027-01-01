@@ -5,6 +5,7 @@ import SwiftUI
 struct WaitingShow: View {
     @ObservedObject var model: PlayerModel
     let choose: () -> Void
+    let episodes: () -> Void
     let close: () -> Void
     let turn: () -> Void
     let gone: () -> Void
@@ -21,7 +22,6 @@ struct WaitingShow: View {
     /// Popcorn pops only once there is something to play. Until then it only gets warm.
     private var hot: Bool { model.stage == .starting || model.stage == .on }
     private var line: String {
-        if trouble == nil, model.net == .gone { return "אין אינטרנט. ממשיך לבד כשהוא יחזור" }
         if model.net == .weak, model.stage == .starting { return "האינטרנט חלש, זה ייקח עוד רגע…" }
         switch model.stage {
         case .looking: return "מחפש מקורות…"
@@ -34,12 +34,23 @@ struct WaitingShow: View {
 
     var body: some View {
         GeometryReader { g in
-            TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
-                let _ = popcorn(g.size, timeline.date)
-                scene(g.size, timeline.date)
+            if trouble != nil {
+                ZStack {
+                    Color.black
+                    RadialGradient(colors: [Color(red: 0.75, green: 0.1, blue: 0.12).opacity(0.5), .clear], center: .init(x: 0.5, y: 0.38), startRadius: 10, endRadius: Pad.on ? 620 : 420)
+                    NothingShow(model: model, poster: art.image, logo: logo, choose: choose, episodes: episodes)
+                }
+                .transition(.opacity)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
+                    let _ = popcorn(g.size, timeline.date)
+                    scene(g.size, timeline.date)
+                }
+                .transition(.opacity)
             }
             keys(g.size)
         }
+        .animation(.easeInOut(duration: 0.35), value: trouble != nil)
         .ignoresSafeArea()
         .environment(\.layoutDirection, .leftToRight)
         .task { await art.load(model.match.poster) }
@@ -51,7 +62,7 @@ struct WaitingShow: View {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if logo == nil { withAnimation(.easeOut(duration: 0.3)) { named = true } }
         }
-        .onChange(of: trouble != nil) { _, bad in if bad { Buzz.shared.play(.failure) } }
+        .onChange(of: trouble != nil) { _, bad in if bad { Buzz.shared.play(model.fault == .missing || model.fault == .torrents ? .landed : .failure) } }
         .onAppear {
             Buzz.shared.warm()
             world.pot = true
@@ -73,6 +84,7 @@ struct WaitingShow: View {
                 return
             }
             finale = Date()
+            Expect.shared.drop(model.match, model.episode)
             Buzz.shared.play(.finale(landing: model.moment == nil))
             do {
                 try await Task.sleep(nanoseconds: 850_000_000)
@@ -255,11 +267,7 @@ struct WaitingShow: View {
             Spacer()
             // Lying down the words reach the bottom, so the way to the sources is in the corner.
             HStack(spacing: 10) {
-                if trouble != nil {
-                    small("ניסיון נוסף") { model.again() }
-                    if !model.sources.isEmpty { small("מקורות", choose) }
-                    small("פתיחה ב-Nuvio") { Handoff.shared.toPhone(model.match, episode: model.episode) }
-                } else if !model.sources.isEmpty { small("בחירת מקור", choose) }
+                if trouble == nil, !model.sources.isEmpty { small("בחירת מקור", choose) }
                 if wide, trouble == nil { Spacer(minLength: 0) }
             }
             .environment(\.layoutDirection, .rightToLeft)

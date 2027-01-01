@@ -265,13 +265,27 @@ final class AddonStore: ObservableObject {
         return addons.filter(\.on).compactMap { a in a.pick("stream", type: type, from: ids).flatMap { ahead[a.id + "|" + $0]?.answer } }
     }
 
-    nonisolated private static func ask(_ a: Addon, _ type: String, _ id: String) async -> Answer {
-        guard let url = address(a, ["stream", type, id]), let j = await json(url, wait: 45) else {
+    nonisolated private static func ask(_ a: Addon, _ type: String, _ id: String, wait: Double = 45) async -> Answer {
+        guard let url = address(a, ["stream", type, id]), let j = await json(url, wait: wait) else {
             return Answer(addon: a, sources: [], torrents: 0, failed: true)
         }
         let list = j["streams"] as? [[String: Any]] ?? []
         let good = list.enumerated().compactMap { source($0.element, a, $0.offset) }
         return Answer(addon: a, sources: good, torrents: list.filter { $0["url"] == nil && $0["infoHash"] != nil }.count, failed: false)
+    }
+
+    /// Is there anything to play? nil: nobody answered.
+    func has(type: String, ids: [String], wait: Double) async -> Bool? {
+        let asked = addons.filter(\.on).compactMap { a in a.pick("stream", type: type, from: ids).map { (a, $0) } }
+        return await withTaskGroup(of: Answer.self) { group in
+            for (a, id) in asked { group.addTask { await Self.ask(a, type, id, wait: wait) } }
+            var answered = false
+            for await a in group {
+                if !a.failed { answered = true }
+                if a.sources.contains(where: { !$0.facts.fake && !$0.facts.slow && ($0.facts.lines > 0 || $0.facts.bytes != nil || $0.size != nil) }) { group.cancelAll(); return true }
+            }
+            return answered ? false : nil
+        }
     }
 
     /// Every add-on is asked at once, and each answer is handed over as it comes. The order of a list is the add-on's own.

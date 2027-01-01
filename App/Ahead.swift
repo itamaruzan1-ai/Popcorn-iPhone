@@ -157,12 +157,12 @@ final class Ahead: ObservableObject {
         }
     }
 
-    private func add(_ id: String, title: String, body: String, _ m: MediaMatch, _ when: UNNotificationTrigger) async {
+    func add(_ id: String, title: String, body: String, _ m: MediaMatch, _ when: UNNotificationTrigger, link: String? = nil) async {
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
         c.sound = .default
-        c.userInfo = ["url": "popcorntv://title/\(m.type)/\(m.tmdb ?? 0)"]
+        c.userInfo = ["url": link ?? "popcorntv://title/\(m.type)/\(m.tmdb ?? 0)"]
         if let u = m.poster, let i = await Pictures.shared.load(u), let d = i.jpegData(compressionQuality: 0.85) {
             let f = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")       // the system takes the file to itself
             if (try? d.write(to: f)) != nil, let a = try? UNNotificationAttachment(identifier: "poster", url: f) { c.attachments = [a] }
@@ -175,11 +175,12 @@ final class Ahead: ObservableObject {
     /// iOS decides when, and whether at all.
     static func askForTime() {
         let r = BGAppRefreshTaskRequest(identifier: task)
-        r.earliestBeginDate = Date().addingTimeInterval(9 * 3600)
+        r.earliestBeginDate = Date().addingTimeInterval((Expect.shared.items.isEmpty ? 9 : 1.5) * 3600)
         try? BGTaskScheduler.shared.submit(r)
     }
     func behind() async {
         Self.askForTime()
+        await Expect.shared.look(behind: true)
         await refresh(quiet: true)
         await WidgetFeed.shared.update()
     }
@@ -200,6 +201,7 @@ final class AlertTaps: NSObject, UNUserNotificationCenterDelegate {
 
 struct AlertsPage: View {
     @ObservedObject private var ahead = Ahead.shared
+    @ObservedObject private var expect = Expect.shared
     @AppStorage(Ahead.seriesKey) private var series = true
     @AppStorage(Ahead.filmsKey) private var films = true
     @State private var status = UNAuthorizationStatus.authorized
@@ -218,6 +220,14 @@ struct AlertsPage: View {
                 Toggle("פרק חדש בסדרה שלי", isOn: $series)
                 Toggle("סרט ששמרתי הגיע לבית", isOn: $films)
             } footer: { Text("ב-18:00 ביום שבו זה אמור להיות זמין. התאריכים מגיעים מ-TMDB.") }
+            if !expect.items.isEmpty {
+                Section {
+                    ForEach(expect.items) { i in
+                        LabeledContent(i.match.title) { Text(i.what) }
+                            .swipeActions { Button("הסרה", role: .destructive) { expect.drop(i.id) } }
+                    }
+                } header: { Text("מחכה למקור") } footer: { Text("נבדק כשהאפליקציה פתוחה, וברקע כמה פעמים ביום. את השעות קובע iOS. החלקה הצידה מסירה.") }
+            }
             if !ahead.items.isEmpty {
                 Section("מה מתקרב") {
                     ForEach(ahead.items.prefix(20)) { i in

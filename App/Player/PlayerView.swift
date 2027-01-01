@@ -165,7 +165,7 @@ struct PlayerPage: View {
                 if let p = press { FastTrack(press: p, rate: model.rate).transition(.opacity) }
                 if fastLocked && press == nil { lockedSpeed.transition(.scale(scale: 0.6).combined(with: .opacity)) }
                 if locked && shown { unlock.transition(.opacity) }
-                if curtain && !picking { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
+                if curtain && !picking { WaitingShow(model: model, choose: { sheet = .sources }, episodes: { sheet = .episodes }, close: leave, turn: lie) { curtain = false; rest() } }
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
                 if let o = offer { offered(o, g.size) }

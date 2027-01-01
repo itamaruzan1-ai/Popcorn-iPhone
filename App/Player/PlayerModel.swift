@@ -41,6 +41,10 @@ final class PlayerClock: ObservableObject {
 /// One sitting: finds the sources, starts the best one, goes to another when it fails, and remembers where it stopped.
 @MainActor
 final class PlayerModel: ObservableObject {
+    /// Why nothing plays. That there is no source yet (the first two) is not a failure, and trying at once again doesn't help there.
+    enum Fault { case missing, torrents, silent, unknown, offline, setup, unplayable }
+    @Published private(set) var fault: Fault?
+    var known: [String] { ids }                                 // as the add-ons know what was asked for
     enum Stage: Equatable { case looking, choosing, starting, on, trouble(String) }
 
     @Published private(set) var match: MediaMatch
@@ -172,6 +176,7 @@ final class PlayerModel: ObservableObject {
         doubting = nil
         if hand == nil, RuleBook.shared[match] == .auto, let m = Liked.mark(match), let a = AddonStore.shared.addons.first(where: { $0.on && $0.name == m.addon }) { hand = (a.id, m.dub) }
         stage = .looking
+        fault = nil
         unanswered = []
         answers = [:]
         checked = []
@@ -212,6 +217,7 @@ final class PlayerModel: ObservableObject {
         if NetState.shared.mobile { Task { _ = await NetState.shared.measure(match.poster) } }      // so that the first choice already fits
         work = Task {
             guard AddonStore.shared.addons.contains(where: \.on) else {
+                fault = .setup
                 stage = .trouble("עוד אין תוספים. מוסיפים אותם בהגדרות של פופקורן.")
                 return
             }
@@ -220,7 +226,7 @@ final class PlayerModel: ObservableObject {
             let known = await number()
             await facts
             guard let imdb = known else {
-                return await giveUp("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.", choose: choose)
+                return await giveUp("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.", .unknown, choose: choose)
             }
             root = [imdb.hasPrefix("tt") ? imdb : nil, match.tmdb.map { "tmdb:\($0)" }].compactMap { $0 }
             ids = numbers(episode)
@@ -251,20 +257,24 @@ final class PlayerModel: ObservableObject {
             unanswered = []
             if let s = best() { play(s, from: held) } else {
                 await giveUp(!silent.isEmpty ? "אין תשובה מ-\(silent.joined(separator: ", "))"
-                             : torrents > 0 ? "יש רק מקורות טורנט, והם לא נתמכים" : "לא נמצאו מקורות", choose: choose)
+                             : torrents > 0 ? "יש רק מקורות טורנט, והם לא נתמכים" : "לא נמצאו מקורות",
+                             // One that only says something in the form of a source is no source.
+                             !silent.isEmpty ? .silent : sources.contains { !$0.facts.fake } ? .unplayable : torrents > 0 ? .torrents : .missing, choose: choose)
             }
         }
     }
 
     /// Without a network nothing is found, and that says nothing about the film. It is looked for again by itself when the network is back.
-    private func giveUp(_ why: String, choose: Bool) async {
+    private func giveUp(_ why: String, _ what: Fault, choose: Bool) async {
         guard !Task.isCancelled else { return }
         if await NetState.shared.measure(match.poster) != nil {
-            if !Task.isCancelled { stage = .trouble(why) }
+            if !Task.isCancelled { fault = what; stage = .trouble(why) }
             return
         }
         guard !Task.isCancelled else { return }
         net = .gone
+        fault = .offline
+        stage = .trouble("אין אינטרנט")
         await NetState.shared.back(match.poster)
         guard !Task.isCancelled else { return }
         net = .fine
@@ -937,6 +947,7 @@ final class PlayerModel: ObservableObject {
         } else {
             engine?.stop()
             engine = nil
+            fault = .unplayable
             stage = .trouble(notices > 0 && notices == failed.count ? "המקורות עוד יורדים לשרת. כדאי לנסות שוב בעוד כמה דקות, או לבחור אחר מהרשימה."
                              : "אף מקור לא עבד. אפשר לבחור אחר מהרשימה.")
         }

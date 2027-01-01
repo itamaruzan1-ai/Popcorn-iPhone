@@ -24,6 +24,7 @@ struct PopcornApp: App {
                     guard !Task.isCancelled else { return }
                     // On its own: leaving the app doesn't cut it in the middle.
                     Task { @MainActor in
+                        await Expect.shared.look()
                         await Ahead.shared.refresh()
                         await WidgetFeed.shared.update()
                     }

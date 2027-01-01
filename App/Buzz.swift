@@ -194,7 +194,7 @@ final class Buzz {
         // The places were measured in the sound of each film, and looked at in its picture.
         case .intro(let name):
             switch name {
-            case "Netflix-Clean", "netflix": return [tap(0.57, 1, 0.35), tap(0.72, 0.9, 0.25), hum(0.74, 1.1, 0.42, 0.1, fall: 0.9)]
+            case "Netflix-Clean", "netflix": return [tap(0.57, 1, 0.4), tap(0.72, 0.9, 0.3)]          // ta-dum, and nothing after it
             case "Apple-TV-Smooth", "apple": return [hum(1.15, 0.95, 0.26, 0.15, rise: 0.9), tap(2.12, 0.95, 0.4), hum(2.14, 0.8, 0.34, 0.1, fall: 0.7), tap(2.82, 0.35, 0.5), tap(3.54, 0.3, 0.5)]
             case "Hulu-Originals": return [tap(0.43, 0.95, 0.45), hum(0.45, 0.45, 0.35, 0.15, fall: 0.35), tap(0.9, 0.4, 0.8), tap(2.2, 0.55, 0.6)]
             case "hulu": return [tap(1.94, 0.55, 0.8), tap(2.42, 1, 0.45), hum(2.44, 0.6, 0.35, 0.15, fall: 0.5)]
