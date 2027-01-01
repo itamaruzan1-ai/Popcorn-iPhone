@@ -1812,7 +1812,7 @@ struct StyleSection: View {
             Button(OwnFont.there ? "החלפת הגופן שלי" : "גופן משלי…") { picking = true }
                 .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
                     guard case .success(let u) = r else { return }
-                    do { try OwnFont.take(u); style.face = "mine"; style.weight = nil; turn += 1; Haptics.success() } catch { wrong = (error as? OwnFont.Trouble)?.errorDescription ?? "הקובץ לא נפתח." }
+                    do { try OwnFont.take(u); style.face = "mine"; style.weight = nil; turn += 1; Haptics.saved() } catch { wrong = (error as? OwnFont.Trouble)?.errorDescription ?? "הקובץ לא נפתח." }
                 }
                 .alert(wrong ?? "", isPresented: Binding(get: { wrong != nil }, set: { if !$0 { wrong = nil } })) { Button("הבנתי") {} }
             if OwnFont.there { Button("הסרת הגופן שלי", role: .destructive) { OwnFont.drop(); if style.face == "mine" { style.face = nil }; turn += 1 } }
