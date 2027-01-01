@@ -47,7 +47,7 @@ final class Buzz {
             switch self {
             case .touch: .press
             case .gestures: .lock
-            case .popcorn: .finale(landing: true)
+            case .popcorn: WaitLook.now == .bag ? .burst(landing: true) : .finale(landing: true)
             case .intros: .intro("Netflix-Clean")
             case .moments: .hebrew
             case .trouble: .failure
@@ -59,7 +59,7 @@ final class Buzz {
         case tick, press, firm
         case liked, saved
         case hop(forward: Bool), hold, lock, notch(CGFloat)
-        case boil, pop(Double), landed, finale(landing: Bool)
+        case boil, pop(Double), landed, finale(landing: Bool), burst(landing: Bool)
         case hebrew, original, success
         case intro(String)
         case failure
@@ -68,7 +68,7 @@ final class Buzz {
             switch self {
             case .tick, .press, .firm, .liked, .saved: .touch
             case .hop, .hold, .lock, .notch: .gestures
-            case .boil, .pop, .landed, .finale: .popcorn
+            case .boil, .pop, .landed, .finale, .burst: .popcorn
             case .hebrew, .original, .success: .moments
             case .intro: .intros
             case .failure: .trouble
@@ -188,6 +188,10 @@ final class Buzz {
         case .finale(let landing):
             // It rises with the poster, and lands with it.
             return [tap(0, 0.3, 0.4), tap(0.2, 0.42, 0.45), tap(0.38, 0.54, 0.5), tap(0.54, 0.66, 0.55)] + (landing ? [tap(0.85, 0.95, 0.35), hum(0.86, 0.16, 0.35, 0.1, fall: 0.14)] : [])
+        case .burst(let landing):
+            // The paper strains, gives way, and what flew out comes down around it. Then the poster lands.
+            return [tap(0, 0.3, 0.9), tap(0.06, 0.42, 0.95), tap(0.14, 1, 0.35), hum(0.15, 0.16, 0.42, 0.1, fall: 0.14)]
+                + [(0.3, 0.42), (0.38, 0.36), (0.45, 0.3), (0.54, 0.26), (0.65, 0.2)].map { tap($0.0, $0.1, 0.6) } + (landing ? [tap(1.03, 0.9, 0.35)] : [])
         case .hebrew: return [tap(0, 0.45, 0.45), tap(0.12, 0.6, 0.55), tap(0.26, 1, 0.65)]
         case .original: return [tap(0, 0.8, 0.55), tap(0.14, 0.4, 0.4)]
         case .success: return [tap(0, 0.4, 0.45), tap(0.1, 0.62, 0.55), tap(0.22, 1, 0.6)]
@@ -235,7 +239,7 @@ struct BuzzPage: View {
     @AppStorage(Buzz.Feel.key) private var feel = Buzz.Feel.crisp
 
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
                 Toggle("רטט", isOn: $on)
                 if on {
@@ -251,7 +255,7 @@ struct BuzzPage: View {
                 } header: { Text("איפה") } footer: { Text("לחיצה על שורה מדגימה איך זה מרגיש.") }
             }
         }
-        .navigationTitle("רטט")
+        .navigationTitle("משוב ורטט")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { Buzz.shared.warm() }
         .onChange(of: strength) { _, _ in Buzz.shared.play(.success, sample: true) }

@@ -11,6 +11,7 @@ struct WaitingShow: View {
     let gone: () -> Void
     @StateObject private var art = PosterArt()
     @State private var world = PopcornWorld()
+    @State private var bag = WaitLook.now == .bag ? BagWorld() : nil          // the other look of the same wait
     @State private var start = Date()           // of the popping
     @State private var begun = Date()           // of the page
     @State private var luck = Int.random(in: 0..<5000)      // no two times are alike
@@ -65,31 +66,34 @@ struct WaitingShow: View {
         .onChange(of: trouble != nil) { _, bad in if bad { Buzz.shared.play(model.fault == .missing || model.fault == .torrents ? .landed : .failure) } }
         .onAppear {
             Buzz.shared.warm()
+            if bag != nil { PopSound.shared.warm() }
             world.pot = true
             world.potLeft = 0.37            // the crank is only on the right
             world.simmering = true
             world.zoom = Pad.on ? 1.6 : 1
             // The source was chosen before this page came up.
-            if hot { start = Date(); world.boil(); Buzz.shared.play(.boil) }
+            if hot { start = Date(); world.boil(); if bag == nil { Buzz.shared.play(.boil) } }
         }
+        .onDisappear { PopSound.shared.rest() }
         .onChange(of: hot) { _, on in
             guard on else { world.simmering = true; return }
             start = Date()
             world.boil()
-            Buzz.shared.play(.boil)
+            if bag == nil { Buzz.shared.play(.boil) }
         }
         .task(id: model.stage == .on) {
             guard model.stage == .on else {
-                if finale != nil { finale = nil; world.reset(); world.simmering = !hot; start = Date() }
+                if finale != nil { finale = nil; world.reset(); bag?.reset(); world.simmering = !hot; start = Date() }
                 return
             }
             finale = Date()
             Expect.shared.drop(model.match, model.episode)
-            Buzz.shared.play(.finale(landing: model.moment == nil))
+            if bag != nil { PopSound.shared.tear(in: BagWorld.strain) }
+            Buzz.shared.play(bag == nil ? .finale(landing: model.moment == nil) : .burst(landing: model.moment == nil))
             do {
-                try await Task.sleep(nanoseconds: 850_000_000)
+                try await Task.sleep(nanoseconds: bag == nil ? 850_000_000 : 1_030_000_000)
                 turn()
-                try await Task.sleep(nanoseconds: 550_000_000)
+                try await Task.sleep(nanoseconds: bag == nil ? 550_000_000 : 380_000_000)
             } catch { return }
             gone()
         }
@@ -102,10 +106,11 @@ struct WaitingShow: View {
     /// Standing: the poster, the pot under it, and the words, all above the list of sources. Lying down the pot stands beside the poster.
     private func place(_ size: CGSize) -> Place {
         let wide = size.width > size.height
-        let h = wide ? size.height * 0.5 : min(Pad.on ? 330 : 210, size.height * 0.24), w = h / 1.5, potWidth = wide ? size.height * (Pad.on ? 0.48 : 0.57) : min(Pad.on ? 430 : 276, size.width * 0.7), potHeight = potWidth * 443 / 1100
+        let h = wide ? size.height * 0.5 : min(Pad.on ? 330 : 210, size.height * 0.24), w = h / 1.5, potWidth = (wide ? size.height * (Pad.on ? 0.48 : 0.57) : min(Pad.on ? 430 : 276, size.width * 0.7)) * (bag == nil ? 1 : 1.12)
+        let potHeight = potWidth * (bag == nil ? 443.0 / 1100 : 0.522)
         let middle = size.width / 2, top = wide ? size.height * 0.1 : size.height * 0.09
         let poster = CGRect(x: wide ? middle - w - 26 : middle - w / 2, y: top, width: w, height: h)
-        let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + 62, width: potWidth, height: potHeight)
+        let pot = CGRect(x: wide ? middle + 26 : middle - potWidth / 2, y: wide ? poster.maxY - potHeight : poster.maxY + (bag == nil ? 62 : 40), width: potWidth, height: potHeight)
         return Place(poster: poster, pot: pot, text: pot.maxY + (wide ? 16 : 26))
     }
 
@@ -113,7 +118,9 @@ struct WaitingShow: View {
 
     private func scene(_ size: CGSize, _ now: Date) -> some View {
         let p = place(size), e = finale.map { now.timeIntervalSince($0) } ?? -1
-        let grow = e > 0 ? 1 - pow(1 - Self.clamp(e / 0.95), 3) : 0, leave = Self.clamp((e - 0.85) / 0.4)
+        // The bag bursts first, and the poster comes through what flies out of it.
+        let e0 = bag == nil ? e : (e - 0.4) * 1.35
+        let grow = e0 > 0 ? 1 - pow(1 - Self.clamp(e0 / 0.95), 3) : 0, leave = Self.clamp((e0 - 0.85) / 0.4)
         let big = min(Double(size.width) * 0.82, Double(size.height) * 0.8 / 1.5)
         let width = Double(p.poster.width) + (big - Double(p.poster.width)) * grow + big * 0.25 * leave
         let x = Double(p.poster.midX) + (Double(size.width) / 2 - Double(p.poster.midX)) * grow
@@ -122,14 +129,18 @@ struct WaitingShow: View {
         return ZStack {
             Color.black
             RadialGradient(colors: [Color(red: 0.75, green: 0.1, blue: 0.12).opacity(0.5), .clear], center: .init(x: 0.5, y: 0.3), startRadius: 10, endRadius: 380)
-                .opacity(1 - Self.clamp(e / 0.8))
-            if trouble == nil {
+                .opacity(1 - Self.clamp(e0 / 0.8))
+            if let bag, trouble == nil {
+                warmth(p.pot, now).opacity(1 - Self.clamp(e0 / 0.4))
+                BagView(world: bag, room: p.pot, now: now, e: e)
+                BagCorn(world: bag, room: p.pot, e: e, front: false)
+            } else if trouble == nil {
                 warmth(p.pot, now).opacity(1 - Self.clamp(e / 0.4))
                 pot("Pot", p.pot, now, e)
                 corn(p, now).opacity(1 - Self.clamp(e / 0.3))
             }
-            if trouble == nil { layer(false, size, now, e) }
-            if trouble == nil { pot("PotFront", p.pot, now, e) }
+            if bag == nil, trouble == nil { layer(false, size, now, e) }
+            if bag == nil, trouble == nil { pot("PotFront", p.pot, now, e) }
             VStack(spacing: wide ? 6 : 12) {
                 if let logo {
                     Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: Pad.on ? 440 : 310, maxHeight: Pad.on ? 130 : wide ? 56 : 100).accessibilityLabel(model.title)
@@ -147,10 +158,10 @@ struct WaitingShow: View {
             .position(x: size.width / 2, y: p.text + (Pad.on ? 130 : 95))
             .opacity(1 - Self.clamp(e / 0.25))
             poster(CGFloat(width))
-                .rotation3DEffect(.degrees(e > 0 ? -16 * sin(Self.clamp(e / 0.95) * .pi) : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
+                .rotation3DEffect(.degrees(e0 > 0 ? -16 * sin(Self.clamp(e0 / 0.95) * .pi) : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
                 .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
                 .position(x: CGFloat(x), y: CGFloat(y))
-            if trouble == nil { layer(true, size, now, e) }
+            if let bag, trouble == nil { BagCorn(world: bag, room: p.pot, e: e, front: true) } else if trouble == nil { layer(true, size, now, e) }
         }
         .opacity(1 - leave)
     }
@@ -243,6 +254,12 @@ struct WaitingShow: View {
     /// Moves the popcorn along with every frame, and lets the hand feel the first of it.
     private func popcorn(_ size: CGSize, _ now: Date) {
         guard trouble == nil else { return }
+        if let bag {
+            if let p = bag.advance(now, hot: hot, e: finale.map { now.timeIntervalSince($0) } ?? -1) {
+                DispatchQueue.main.async { Buzz.shared.play(.pop(0.2 + 0.45 * p.strong)); PopSound.shared.pop(p.strong, p.x * 0.6) }
+            }
+            return
+        }
         world.popping = finale == nil
         world.posterThere = finale == nil
         world.advance(to: now, width: Double(size.width), height: Double(size.height), poster: place(size).pot)

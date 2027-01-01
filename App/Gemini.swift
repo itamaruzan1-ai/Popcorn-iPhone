@@ -253,7 +253,7 @@ struct GeminiPage: View {
     @State private var said: String?
 
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
                 if gemini.on {
                     LabeledContent("Gemini") { Label("מחובר", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
@@ -277,12 +277,12 @@ struct GeminiPage: View {
             }
             Section {
                 Picker("מנוע ברירת מחדל", selection: $maker) { ForEach(Maker.allCases) { Text($0.name).tag($0) } }
-                Toggle("לתרגם לבד כשאין עברית", isOn: $auto)
+                Toggle("תרגום אוטומטי כשאין עברית", isOn: $auto)
             } footer: {
                 Text("כשהכתוביות בעברית חלשות או לא מתאימות, הנגן מציע לתרגם. אפשר תמיד לתרגם מתפריט הכתוביות, גם כשיש עברית. בלי מפתח התרגום הוא של אפל, והוא דורש iOS 27.")
             }
         }
-        .navigationTitle("תרגום כתוביות")
+        .navigationTitle("תרגום חכם")
         .navigationBarTitleDisplayMode(.inline)
     }
 

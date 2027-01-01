@@ -208,7 +208,7 @@ struct AlertsPage: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        Form {
+        SettingsForm {
             if status == .notDetermined {
                 Section { Button("לאשר התראות") { Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]); await look(); await ahead.schedule() } } }
             } else if status == .denied {

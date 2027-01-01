@@ -277,6 +277,7 @@ struct SubtitleStyle: Codable, Equatable {
     var bold: Bool?
     var light: Double?          // 0.3 ... 1: in a dark room, and over HDR, white is too much
     var outline: Double?        // 0 ... 2, how strong the dark edge is
+    var shade: Double?          // 0 ... 1, the soft shadow around the words. nil: as it goes with the edge
     var face: String?           // of faces
     var weight: Int?            // 0 plain, 1 bold, 2 heavy
     static let usualPip = 1.3
@@ -319,6 +320,31 @@ struct SubtitleStyle: Codable, Equatable {
     }
     static let colors: [(name: String, hex: String, color: Color)] = [("לבן", "#FFFFFF", .white), ("צהוב", "#FFE14D", Color(red: 1, green: 0.88, blue: 0.3)),
                                                                      ("אפור", "#C8C8C8", Color(white: 0.78)), ("תכלת", "#8FE3FF", Color(red: 0.56, green: 0.89, blue: 1))]
+    /// What the shadow is now, also when it was never set.
+    var shadow: Double { shade ?? (thin ? 0.15 : 0.4) * min(1, outline ?? 1) }
+
+    /// Ready looks. Where the words stand, and how large they are in the floating window, stays as it was.
+    enum Look: String, CaseIterable, Identifiable {
+        case classic, cinema, minimal, own
+        var id: String { rawValue }
+        var name: String { switch self { case .classic: "קלאסי"; case .cinema: "קולנועי"; case .minimal: "מינימליסטי"; case .own: "מותאם" } }
+        fileprivate static let ownKey = "subtitleOwn"
+    }
+    func with(_ l: Look) -> SubtitleStyle {
+        var s = self
+        func put(_ size: Double, _ face: String, _ weight: Int, _ color: Int, _ outline: Double, _ shade: Double) { s.size = size; s.face = face; s.weight = weight; s.bold = nil; s.color = color; s.outline = outline; s.shade = shade; s.back = 0; s.light = nil }
+        switch l {
+        case .classic: put(1.1, "heebo", 1, 0, 1.3, 0.5)
+        case .cinema: put(1.05, OwnFont.there ? "mine" : "clean", 0, 0, 1, 0.15)
+        case .minimal: put(0.9, "arial", 0, 2, 0.3, 0.35)
+        case .own: if let d = UserDefaults.standard.data(forKey: Look.ownKey), let o = try? JSONDecoder().decode(SubtitleStyle.self, from: d) { s = o; s.height = height; s.pip = pip }
+        }
+        return s
+    }
+    /// Which of the ready ones this is.
+    var ready: Look { [Look.classic, .cinema, .minimal].first { with($0) == self } ?? .own }
+    func keepOwn() { if ready == .own, let d = try? JSONEncoder().encode(self) { UserDefaults.standard.set(d, forKey: Look.ownKey) } }
+
     private static let key = "subtitleStyle"
     static var saved: SubtitleStyle {
         get { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(SubtitleStyle.self, from: $0) } ?? .init() }
@@ -389,7 +415,7 @@ struct SubtitleText: View {
                 .lineSpacing(2)
                 .lineLimit(tight ? max(1, text.split(separator: "\n").count) : nil).minimumScaleFactor(tight ? 0.5 : 1)
                 // A thin edge that is read on snow too, and a soft shade around it.
-                .shadow(color: .black.opacity(min(1, (style.thin ? 1 : 0.9) * edge)), radius: (style.thin ? 0.5 : 0.8) * edge).shadow(color: .black.opacity(min(1, (style.thin ? 0.9 : 0.6) * edge)), radius: (style.thin ? 0.6 : 1.2) * edge).shadow(color: .black.opacity((style.thin ? 0.15 : 0.4) * min(1, edge)), radius: 5 * edge, y: 1)
+                .shadow(color: .black.opacity(min(1, (style.thin ? 1 : 0.9) * edge)), radius: (style.thin ? 0.5 : 0.8) * edge).shadow(color: .black.opacity(min(1, (style.thin ? 0.9 : 0.6) * edge)), radius: (style.thin ? 0.6 : 1.2) * edge).shadow(color: .black.opacity(style.shade.map { $0 * 0.95 } ?? (style.thin ? 0.15 : 0.4) * min(1, edge)), radius: style.shade.map { 3 + 4 * $0 } ?? 5 * edge, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))

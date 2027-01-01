@@ -15,6 +15,7 @@ struct Addon: Identifiable, Equatable {
     var resources: [Resource]
     var on = true
     var manifest: String? = nil         // the id in its manifest
+    var logo: String? = nil
     var role: AddonKind? = nil          // what the owner said it is
 
     /// The first of these ids that the add-on knows.
@@ -138,19 +139,20 @@ final class AddonStore: ObservableObject {
         let resources: [Addon.Resource]
         let on: Bool
         var manifest: String?
+        var logo: String?
         var role: AddonKind?
     }
 
     init() {
         guard let d = Vault.read(), let list = try? JSONDecoder().decode([Saved].self, from: d) else { return }
         addons = list.compactMap { s in
-            URL(string: s.address).map { Addon(id: s.id, address: $0, name: s.name, version: s.version, resources: s.resources, on: s.on, manifest: s.manifest, role: s.role) }
+            URL(string: s.address).map { Addon(id: s.id, address: $0, name: s.name, version: s.version, resources: s.resources, on: s.on, manifest: s.manifest, logo: s.logo, role: s.role) }
         }
         if addons.contains(where: { $0.manifest == nil }) { Task { await refresh() } }
     }
 
     private func save() {
-        let list = addons.map { Saved(id: $0.id, address: $0.address.absoluteString, name: $0.name, version: $0.version, resources: $0.resources, on: $0.on, manifest: $0.manifest, role: $0.role) }
+        let list = addons.map { Saved(id: $0.id, address: $0.address.absoluteString, name: $0.name, version: $0.version, resources: $0.resources, on: $0.on, manifest: $0.manifest, logo: $0.logo, role: $0.role) }
         if let d = try? JSONEncoder().encode(list) { Vault.write(d) }
     }
 
@@ -198,10 +200,15 @@ final class AddonStore: ObservableObject {
         save()
     }
 
+    /// Whether each answered the last time it was asked. What isn't here wasn't asked yet.
+    @Published private(set) var answers: [String: Bool] = [:]
+
     /// The manifests may have changed since.
     func refresh() async {
         for a in addons {
-            guard var new = try? await Self.read(a.address), let i = addons.firstIndex(where: { $0.id == a.id }) else { continue }
+            let read = try? await Self.read(a.address)
+            answers[a.id] = read != nil
+            guard var new = read, let i = addons.firstIndex(where: { $0.id == a.id }) else { continue }
             new.on = addons[i].on
             new.role = addons[i].role
             addons[i] = new
@@ -231,7 +238,7 @@ final class AddonStore: ObservableObject {
         }
         let mine = all.filter { ["stream", "subtitles"].contains($0.name) }
         guard !mine.isEmpty else { throw Trouble.empty }
-        return Addon(id: url.absoluteString, address: url, name: j["name"] as? String ?? url.host() ?? "תוסף", version: j["version"] as? String ?? "", resources: mine, manifest: j["id"] as? String ?? "")
+        return Addon(id: url.absoluteString, address: url, name: j["name"] as? String ?? url.host() ?? "תוסף", version: j["version"] as? String ?? "", resources: mine, manifest: j["id"] as? String ?? "", logo: (j["logo"] as? String).flatMap { $0.hasPrefix("http") ? $0 : URL(string: $0, relativeTo: url)?.absoluteString })
     }
 
     /// …/manifest.json → …/stream/movie/tt123.json, keeping what stands after the question mark.

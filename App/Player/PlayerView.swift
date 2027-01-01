@@ -1713,17 +1713,19 @@ private struct SourcesPanel: View {
 }
 
 /// A name, its value, and under them a thin line with a white dot to pull.
-private struct FillBar: View {
+struct FillBar: View {
     let name: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     let step: Double
     let text: (Double) -> String
+    var flat = false                            // one line: the name, the bar, the value
     @State private var loose: Double?           // between the steps
     @State private var rested: Task<Void, Never>?
 
-    init(_ name: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double, text: @escaping (Double) -> String) {
+    init(_ name: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ step: Double, flat: Bool = false, text: @escaping (Double) -> String) {
         self.name = name
+        self.flat = flat
         _value = value
         self.range = range
         self.step = step
@@ -1739,14 +1741,18 @@ private struct FillBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 3) {
-            HStack {
-                Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.9))
-                Spacer()
-                Text(text(value)).font(.system(size: 12.5, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.55))
+        (flat ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 3))) {
+            if flat {
+                Text(name).font(.system(size: 16)).foregroundStyle(.white).frame(width: 76, alignment: .leading)
+            } else {
+                HStack {
+                    Text(name).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                    Spacer()
+                    Text(text(value)).font(.system(size: 12.5, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.white.opacity(0.55))
+                }
             }
             GeometryReader { g in
-                let dot: CGFloat = loose == nil ? 15 : 18
+                let dot: CGFloat = (loose == nil ? 15 : 18) + (flat ? 5 : 0)
                 ZStack(alignment: .leading) {
                     Capsule().fill(.white.opacity(0.16)).frame(height: 3)
                     Capsule().fill(.white.opacity(0.7)).frame(width: max(3, g.size.width * part), height: 3)
@@ -1756,7 +1762,8 @@ private struct FillBar: View {
                 .animation(.easeOut(duration: 0.12), value: value)
                 .animation(.easeOut(duration: 0.15), value: loose == nil)
             }
-            .frame(height: 19)
+            .frame(height: flat ? 30 : 19)
+            if flat { Text(text(value)).font(.system(size: 14)).monospacedDigit().foregroundStyle(.white.opacity(0.6)).frame(width: 46, alignment: .trailing) }
         }
         .contentShape(Rectangle())
         .overlay {
@@ -1787,41 +1794,8 @@ private struct StyleBars: View {
         FillBar("בהירות", Binding(get: { style.light ?? 1 }, set: { style.light = $0 }), 0.3...1, 0.05) { "\(Int(($0 * 100).rounded()))%" }
         FillBar("מיקום", $style.height, 0...0.45, 0.01) { $0 < 0.005 ? "למטה" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("קו מתאר", Binding(get: { style.outline ?? 1 }, set: { style.outline = $0 }), 0...2, 0.1) { $0 < 0.05 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
+        FillBar("צל", Binding(get: { style.shadow }, set: { style.shade = $0 }), 0...1, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
         FillBar("רקע", $style.back, 0...0.9, 0.05) { $0 < 0.03 ? "ללא" : "\(Int(($0 * 100).rounded()))%" }
         if window { FillBar("גודל בחלון הצף", Binding(get: { style.pip ?? SubtitleStyle.usualPip }, set: { style.pip = $0 }), 0.7...2.2, 0.05) { "\(Int(($0 * 100).rounded()))%" } }
-    }
-}
-
-struct StyleSection: View {
-    @Binding var style: SubtitleStyle
-    @State private var picking = false
-    @State private var wrong: String?
-    @State private var turn = 0
-    var body: some View {
-        Section("מראה") {
-            ZStack {
-                LinearGradient(colors: [Color(red: 0.2, green: 0.25, blue: 0.4), Color(red: 0.45, green: 0.3, blue: 0.3)], startPoint: .top, endPoint: .bottom)
-                SubtitleText(text: "ככה ייראו הכתוביות.", style: style, screen: CGSize(width: 390, height: 390))
-            }
-            .frame(height: 92)
-            .listRowInsets(EdgeInsets())
-            StyleBars(style: $style)
-            .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
-            .listRowSeparator(.hidden)
-            Picker("גופן", selection: Binding(get: { style.letters }, set: { style.face = $0 })) { ForEach(SubtitleStyle.faces, id: \.id) { Text($0.name).tag($0.id) } }.id(turn)
-            Button(OwnFont.there ? "החלפת הגופן שלי" : "גופן משלי…") { picking = true }
-                .pickFile($picking) { u in
-                    do { try OwnFont.take(u); style.face = "mine"; style.weight = nil; turn += 1; Haptics.saved() } catch { wrong = (error as? OwnFont.Trouble)?.errorDescription ?? "הקובץ לא נפתח." }
-                }
-                .alert(wrong ?? "", isPresented: Binding(get: { wrong != nil }, set: { if !$0 { wrong = nil } })) { Button("הבנתי") {} }
-            if OwnFont.there { Button("הסרת הגופן שלי", role: .destructive) { OwnFont.drop(); if style.face == "mine" { style.face = nil }; turn += 1 } }
-            Picker("עובי", selection: Binding(get: { style.strength }, set: { style.weight = $0 })) {
-                ForEach(0..<style.weights, id: \.self) { Text(SubtitleStyle.weights[$0]).tag($0) }
-            }
-            Picker("צבע", selection: $style.color) {
-                ForEach(SubtitleStyle.colors.indices, id: \.self) { Text(SubtitleStyle.colors[$0].name).tag($0) }
-            }
-            Button("חזרה למראה הרגיל") { style = SubtitleStyle() }
-        }
     }
 }

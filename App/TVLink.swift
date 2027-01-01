@@ -575,7 +575,7 @@ struct TVPage: View {
     @FocusState private var typing: Bool
 
     var body: some View {
-        Form {
+        SettingsForm {
             if !link.others.isEmpty {
                 Section {
                     ForEach(link.others) { d in LabeledContent { Text(d.detail) } label: { Label(d.title, systemImage: d.icon) } }

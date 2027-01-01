@@ -20,7 +20,7 @@ targets:
     platform: iOS
     sources:
       - path: App
-        excludes: [Fonts, Tables, Wide]
+        excludes: [Fonts, Tables, Wide, Bag]
       - path: Shared
       - path: App/Fonts
         type: folder
@@ -29,6 +29,9 @@ targets:
         type: folder
         buildPhase: resources
       - path: App/Wide
+        type: folder
+        buildPhase: resources
+      - path: App/Bag
         type: folder
         buildPhase: resources
     dependencies:

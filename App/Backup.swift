@@ -18,7 +18,7 @@ struct Backup: Codable {
     var choices: Data?
 
     private static let kept = ["watchKind", "homeLook", "liked.titles", "liked.traits", "shelfOrder", "shelfHidden", "filterOrder", "filterHidden", "subtitleLanguage", "subtitleStyle", "autoNext", "skipIntro", "autoSource", "autoSync", "autoFloat", "playBehind",
-                               "originalSound", "mostLines", "mostLinesMobile", "jump", "smartSources", "smartWait", "preferImax", "dubOverPicture", "autoTranslate", "translateMaker", "sourceRules", Ahead.seriesKey, Ahead.filmsKey]
+                               "originalSound", "mostLines", "mostLinesMobile", "jump", "smartSources", "smartWait", "preferImax", "dubOverPicture", "autoTranslate", "translateMaker", "sourceRules", "popcornShow", "popSound", "subtitleOwn", Ahead.seriesKey, Ahead.filmsKey]
 
     @MainActor static func now() -> Backup {
         let d = UserDefaults.standard, all = d.dictionaryRepresentation()
@@ -126,7 +126,7 @@ struct BackupPage: View {
     @State private var good = true
 
     var body: some View {
-        Form {
+        SettingsForm {
             if Drive.ready {
                 Section {
                     if drive.on {
@@ -149,7 +149,7 @@ struct BackupPage: View {
             if busy { Section { ProgressView().frame(maxWidth: .infinity) } } else if let said { Section { Text(said).foregroundStyle(good ? Color.green : .red) } }
         }
         .disabled(busy)
-        .navigationTitle("גיבוי")
+        .navigationTitle("גיבוי ושחזור")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { file = Backup.export() }
         .pickFile($picking) { u in
