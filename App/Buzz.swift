@@ -9,7 +9,7 @@ final class Buzz {
     static let shared = Buzz()
 
     enum Group: String, CaseIterable, Identifiable {
-        case touch, gestures, popcorn, moments, trouble
+        case touch, gestures, popcorn, intros, moments, trouble
         var id: String { rawValue }
         var key: String { "buzz." + rawValue }
         var name: String {
@@ -17,6 +17,7 @@ final class Buzz {
             case .touch: "לחיצות ובחירות"
             case .gestures: "מחוות בנגן"
             case .popcorn: "אנימציית הפופקורן"
+            case .intros: "פתיחי הסטרימינג"
             case .moments: "רגעים מיוחדים"
             case .trouble: "תקלות"
             }
@@ -26,6 +27,7 @@ final class Buzz {
             case .touch: "כפתורים, תפריטים, אהבתי ושמירה"
             case .gestures: "דילוג, מהירות כפולה, נעילה וגרירה על ציר הזמן"
             case .popcorn: "ההתחממות, הפיצוצים והפוסטר שנפתח לסרט"
+            case .intros: "בפתיח של Netflix,‏ HBO,‏ Disney+‎ והאחרים, ביחד עם הצליל והתמונה"
             case .moments: "מעבר לדיבוב עברי, חזרה לשמע המקורי ומכשיר שהתחבר"
             case .trouble: "כשסרט לא נפתח"
             }
@@ -35,6 +37,7 @@ final class Buzz {
             case .touch: "hand.tap"
             case .gestures: "hand.draw"
             case .popcorn: "popcorn"
+            case .intros: "play.tv"
             case .moments: "sparkles"
             case .trouble: "exclamationmark.triangle"
             }
@@ -45,6 +48,7 @@ final class Buzz {
             case .touch: .press
             case .gestures: .lock
             case .popcorn: .finale(landing: true)
+            case .intros: .intro("Netflix-Clean")
             case .moments: .hebrew
             case .trouble: .failure
             }
@@ -57,6 +61,7 @@ final class Buzz {
         case hop(forward: Bool), hold, lock, notch(CGFloat)
         case boil, pop(Double), landed, finale(landing: Bool)
         case hebrew, original, success
+        case intro(String)
         case failure
 
         var group: Group {
@@ -65,6 +70,7 @@ final class Buzz {
             case .hop, .hold, .lock, .notch: .gestures
             case .boil, .pop, .landed, .finale: .popcorn
             case .hebrew, .original, .success: .moments
+            case .intro: .intros
             case .failure: .trouble
             }
         }
@@ -92,7 +98,12 @@ final class Buzz {
         engine = e
     }
 
-    func play(_ p: Pattern, sample: Bool = false) {
+    private var running: CHHapticPatternPlayer?
+    /// The opening was skipped.
+    func hush() { try? running?.stop(atTime: CHHapticTimeImmediate); running = nil }
+
+    /// `from`: the film of an opening is already that far.
+    func play(_ p: Pattern, sample: Bool = false, from: Double = 0) {
         guard Self.possible, sample || Self.on(p.group) else { return }
         switch p {
         case .pop, .landed:
@@ -105,7 +116,15 @@ final class Buzz {
         guard let engine else { return }
         do {
             try engine.start()
-            try engine.makePlayer(with: CHHapticPattern(events: events(p), parameters: [])).start(atTime: CHHapticTimeImmediate)
+            var all = events(p)
+            if from > 0 {
+                all = all.filter { $0.relativeTime >= from }
+                all.forEach { $0.relativeTime -= from }
+            }
+            guard !all.isEmpty else { return }
+            let player = try engine.makePlayer(with: CHHapticPattern(events: all, parameters: []))
+            try player.start(atTime: CHHapticTimeImmediate)
+            if case .intro = p { running = player }
         } catch { self.engine = nil }
     }
 
@@ -138,6 +157,25 @@ final class Buzz {
         case .hebrew: return [tap(0, 0.45, 0.45), tap(0.12, 0.6, 0.55), tap(0.26, 1, 0.6), hum(0.27, 0.22, 0.4, 0.15, fall: 0.2)]
         case .original: return [tap(0, 0.8, 0.55), tap(0.14, 0.4, 0.4)]
         case .success: return [tap(0, 0.5, 0.5), tap(0.12, 0.9, 0.65)]
+        // The places were measured in the sound of each film, and looked at in its picture.
+        case .intro(let name):
+            switch name {
+            case "Netflix-Clean", "netflix": return [tap(0.57, 1, 0.35), tap(0.72, 0.9, 0.25), hum(0.74, 1.1, 0.42, 0.1, fall: 0.9)]
+            case "Apple-TV-Smooth", "apple": return [hum(1.15, 0.95, 0.26, 0.15, rise: 0.9), tap(2.12, 0.95, 0.4), hum(2.14, 0.8, 0.34, 0.1, fall: 0.7), tap(2.82, 0.35, 0.5), tap(3.54, 0.3, 0.5)]
+            case "Hulu-Originals": return [tap(0.43, 0.95, 0.45), hum(0.45, 0.45, 0.35, 0.15, fall: 0.35), tap(0.9, 0.4, 0.8), tap(2.2, 0.55, 0.6)]
+            case "hulu": return [tap(1.94, 0.55, 0.8), tap(2.42, 1, 0.45), hum(2.44, 0.6, 0.35, 0.15, fall: 0.5)]
+            case "Disney-Plus": return [hum(1.1, 0.95, 0.24, 0.3, rise: 0.9), tap(2.06, 0.7, 0.7), hum(2.1, 0.85, 0.2, 0.6), tap(3.03, 0.95, 0.35), hum(3.05, 0.6, 0.28, 0.1, fall: 0.55)]
+            case "disney": return [hum(0.1, 0.85, 0.24, 0.3, rise: 0.8), tap(0.98, 0.95, 0.4), hum(1, 0.9, 0.26, 0.3, fall: 0.7)]
+            case "HBO-Original", "hbo": return [tap(0.15, 1, 0.3), hum(0.17, 0.95, 0.5, 0.1, fall: 0.8)]
+            // Every star that passes, and then the mountain.
+            case "Paramount-Plus", "paramount": return [tap(0.19, 0.3, 0.9), tap(0.63, 0.3, 0.9), tap(1.07, 0.35, 0.9), tap(1.77, 0.38, 0.85), tap(2.27, 0.55, 0.6), tap(2.51, 0.6, 0.6), tap(3.29, 1, 0.35), hum(3.31, 0.7, 0.36, 0.1, fall: 0.6)]
+            // One for each step that rises.
+            case "Prime-Video", "prime": return [tap(1.12, 0.35, 0.4), tap(1.5, 0.48, 0.35), tap(1.72, 0.5, 0.35), tap(2.16, 0.55, 0.35), hum(2.55, 0.5, 0.28, 0.2, rise: 0.45), tap(3.07, 1, 0.4), hum(3.09, 0.7, 0.36, 0.1, fall: 0.6)]
+            case "MGM-Plus", "mgm": return [hum(2.15, 0.75, 0.32, 0.2, rise: 0.7), tap(2.93, 1, 0.3), hum(2.95, 0.5, 0.42, 0.1, fall: 0.45), tap(3.43, 0.35, 0.8)]
+            case "Peacock", "peacock": return [tap(0.23, 0.75, 0.3), hum(0.25, 0.3, 0.3, 0.1, fall: 0.25), tap(1.16, 1, 0.5), hum(1.18, 0.6, 0.32, 0.15, fall: 0.5)]
+            // The logos that are drawn: it grows, and lands.
+            default: return [hum(0.08, 0.42, 0.22, 0.2, rise: 0.38), tap(0.52, 0.85, 0.45), hum(0.54, 0.3, 0.25, 0.1, fall: 0.28)]
+            }
         case .failure: return [tap(0, 0.7, 0.1), tap(0.13, 0.7, 0.1), tap(0.3, 0.45, 0.05)]
         }
     }

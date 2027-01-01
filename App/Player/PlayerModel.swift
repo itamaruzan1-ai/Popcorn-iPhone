@@ -197,6 +197,10 @@ final class PlayerModel: ObservableObject {
         chosenWords = false
         broken = [:]
         rematch = nil
+        weighing?.cancel()
+        poor = nil
+        suggests = false
+        asksDone = false
         translator?.cancel()
         translating = nil
         toTranslate = nil
@@ -1281,7 +1285,7 @@ final class PlayerModel: ObservableObject {
             }
             vetted = true
             if picked == nil { choose() }
-            if Prefs.translates, canTranslate, !chosenWords || picked.map({ tongue($0) == "en" }) == true { translate() }
+            if Prefs.translates, canTranslate, noHebrew, !chosenWords || picked.map({ tongue($0) == "en" }) == true { translate() } else { weigh() }
         }
     }
 
@@ -1345,7 +1349,9 @@ final class PlayerModel: ObservableObject {
     /// These are not in time with the video. Others of the same language are tried against it, and if one is, it takes their place.
     private func better(than p: OuterSubtitle, _ fits: @escaping @Sendable ([Cue]) -> Bool) {
         searching?.cancel()
+        hunting = true
         searching = Task {
+            defer { hunting = false }
             for s in ranked(tongue(p)).prefix(12) where s != p {
                 guard let c = await read(s), !Task.isCancelled else { if Task.isCancelled { return }; continue }
                 let good = await Task.detached { fits(c) }.value
@@ -1358,19 +1364,76 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    // MARK: Hebrew where there is none
+    // MARK: Hebrew where there is none, or where it is poor
+
+    /// Why it is worth translating although something in Hebrew may be there. nil: what there is, is good.
+    @Published private(set) var poor: String?
+    @Published private(set) var suggests = false            // the small card that asks
+    private var weighing: Task<Void, Never>?
+    private var hunting = false                             // others of the same language are being tried
+    private var asksDone = false                            // once for each film
+    private var noHebrew: Bool {
+        !ranked("he").contains { files[$0.id] != nil && $0.url.scheme != Self.made } && !tracks.contains { $0.kind == .subtitle && tongue($0) == "he" && !$0.partial }
+    }
+
+    /// Looks at the Hebrew that is shown, once it had its chance to be put in time, and at the English beside it.
+    private func weigh() {
+        weighing?.cancel()
+        guard Prefs.language == "he", original != "he" else { return }
+        weighing = Task {
+            for _ in 0..<90 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if Task.isCancelled { return }
+                if vetted, stage == .on, !waiting, !hunting, fitting != .working { break }
+            }
+            guard vetted, canTranslate, translating == nil, let s = source, !wanted(s), voice != "he" else { return }
+            // A whole track inside the film is the best there is.
+            guard !tracks.contains(where: { $0.kind == .subtitle && tongue($0) == "he" && !$0.partial }) else { return }
+            if !Gemini.shared.on {
+                guard await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported else { return }
+            }
+            let none = noHebrew, p = picked, he = p.flatMap { files[$0.id] } ?? []
+            if none { if chosenWords { return } } else { guard let p, tongue(p) == "he", !he.isEmpty else { return } }
+            let lines = timeline?.id == s.id ? timeline?.lines ?? [] : []
+            // From English that isn't in time nothing better comes out.
+            var en: [Cue]?
+            for e in ranked("en").prefix(4) {
+                guard let c = await read(e), tongue(e) == "en" else { if Task.isCancelled { return }; continue }
+                if lines.isEmpty { en = c; break }
+                if await Task.detached(operation: { Sync.fit(c, to: lines) != nil }).value { en = c; break }
+            }
+            guard let en, !Task.isCancelled, source == s, picked == p else { return }
+            var why: String? = "אין כתוביות בעברית"
+            if !none {
+                var share: Double?
+                if byHand || (lines.isEmpty && synced) { share = 1 } else if !lines.isEmpty { share = await Task.detached { Sync.fit(he, to: lines)?.share ?? 0 }.value }
+                why = WordsFit.poor(he, beside: en, length: fullLength, share: share, leaked: WordsFit.leaked(s.filename ?? s.title))
+            }
+            guard let why, !Task.isCancelled, picked == p else { return }
+            poor = why
+            guard !asksDone, !chosenWords else { return }
+            asksDone = true
+            suggests = true
+            try? await Task.sleep(nanoseconds: 14_000_000_000)
+            if !Task.isCancelled { suggests = false }
+        }
+    }
+    func accept() { suggests = false; translate() }
+    func decline() { suggests = false }
+
 
     /// Set: the page asks the phone's own translator, which works on the phone itself.
     @Published private(set) var translation: TranslationSession.Configuration?
     @Published private(set) var translating: Double?        // how much of it is done
     private var toTranslate: (s: OuterSubtitle, cues: [Cue])?
-    private static let made = "popcorn-words"
+    static let made = "popcorn-words"
     var canTranslate: Bool {
         mine == "he" && vetted && !outer.contains { $0.url.scheme == Self.made } && !ranked("en").isEmpty
-            && !ranked("he").contains { files[$0.id] != nil } && !tracks.contains { $0.kind == .subtitle && tongue($0) == "he" && !$0.partial }
     }
     func translate() {
         guard translating == nil else { return }
+        weighing?.cancel()
+        suggests = false
         translating = 0
         translator?.cancel()
         translator = Task {
@@ -1537,6 +1600,9 @@ final class PlayerModel: ObservableObject {
 
     private func own(_ s: OuterSubtitle?) {
         picked = s
+        weighing?.cancel()
+        poor = nil
+        suggests = false
         if let s, !chosenWords { advised = s.id }
         cues = []
         plainCues = []
@@ -1557,6 +1623,7 @@ final class PlayerModel: ObservableObject {
                 plainCues = c
                 wordsHere += 1
                 if Prefs.sync { fit() }
+                if s.url.scheme != Self.made { weigh() }
                 return
             }
             picked = nil

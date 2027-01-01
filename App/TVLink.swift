@@ -212,6 +212,7 @@ final class TVLink: ObservableObject {
         q["token"] = key.base64EncodedString()
         q["phone"] = Pad.on ? "האייפד" : "האייפון"
         if let name, device.kind != .tv { q["tv"] = name }
+        if device.kind == .tv, let k = Gemini.forTV { q["gemini"] = k }
         let a = try await ask(q, .code(code), at: device.id, wait: 60)
         PairKey.write((a["token"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { $0.count == 32 ? $0 : nil } ?? key)
         if device.kind == .tv { know(device.id) } else if name == nil, let tv = a["tv"] as? String { know(tv) }
@@ -254,7 +255,7 @@ final class TVLink: ObservableObject {
     /// The add-ons and the choices that hold on the TV too.
     private var settings: [String: Any] {
         let d = UserDefaults.standard
-        var prefs: [String: Any] = ["subtitleLanguage": Prefs.language, "autoNext": Prefs.next, "originalSound": Prefs.original, "autoSync": Prefs.sync, "smartSources": Prefs.smart,
+        var prefs: [String: Any] = ["subtitleLanguage": Prefs.language, "autoNext": Prefs.next, "originalSound": Prefs.original, "autoSync": Prefs.sync, "autoTranslate": Prefs.translates, "smartSources": Prefs.smart,
                                     "preferImax": Prefs.imax, "mostLines": Prefs.most, "jump": Int(Prefs.jump), "smartWait": Int(Prefs.patience)]
         for il in [true, false] { for tv in [true, false] { prefs[Prefs.leadKey(israeli: il, tv: tv)] = Prefs.lead(israeli: il, tv: tv).rawValue } }
         for (k, v) in d.dictionary(forKey: "sourceRules") as? [String: String] ?? [:] { prefs["rule.\(k)"] = v }
@@ -265,8 +266,14 @@ final class TVLink: ObservableObject {
     }
     /// After something was changed here. Only the TV follows; another phone has its own choices.
     func tell() async -> Int? {
+        let d = UserDefaults.standard
         guard paired, let name, !AddonStore.shared.addons.isEmpty else { return nil }
-        return (try? await ask("addons", settings, of: Device(id: name), wait: 60))?["addons"] as? Int
+        var q = settings
+        if let k = Gemini.forTV { q["gemini"] = k }
+        guard let a = try? await ask("addons", q, of: Device(id: name), wait: 60) else { return nil }
+        // An older Popcorn on the TV doesn't know it, and hears it again after it was updated.
+        if q["gemini"] != nil, a["gemini"] != nil { d.set(true, forKey: "gemini.told"); d.set(false, forKey: "gemini.forgot") }
+        return a["addons"] as? Int
     }
 
     /// A wish for one title was changed on its page. The TV hears it now, or when it is on again.
@@ -279,9 +286,12 @@ final class TVLink: ObservableObject {
         }
     }
     private var telling: Task<Void, Never>?
+    private var keyTried = false            // once each time the app is opened
     private func catchUp() async {
         let d = UserDefaults.standard
-        guard d.bool(forKey: "tv.untold") else { return }
+        let key = Gemini.shared.on && !d.bool(forKey: "gemini.told") && !keyTried
+        guard d.bool(forKey: "tv.untold") || key else { return }
+        keyTried = true
         d.set(false, forKey: "tv.untold")
         if await tell() == nil { d.set(true, forKey: "tv.untold") }
     }
@@ -300,7 +310,8 @@ final class TVLink: ObservableObject {
         }
         if let at { q["at"] = at }
         if let s = source { q["source"] = Self.json(s) }
-        if let w = words { q["words"] = ["url": w.url.absoluteString, "lang": w.language, "name": w.name ?? "", "addon": w.addon, "delay": delay] as [String: Any] }
+        // What was translated here isn't a file that can be fetched there.
+        if let w = words, w.url.scheme != PlayerModel.made { q["words"] = ["url": w.url.absoluteString, "lang": w.language, "name": w.name ?? "", "addon": w.addon, "delay": delay] as [String: Any] }
         _ = try await ask("play", q, of: to, wait: 4)
         now = Now(device: to, match: m, episode: episode, at: at ?? 0, paused: false)
         if to.kind == .tv { TVIsland.shared.begin(m, episode, at: at ?? 0); TVPlay.shared.sent(m, episode) }

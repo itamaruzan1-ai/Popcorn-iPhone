@@ -54,7 +54,8 @@ private struct PlayerHost: ViewModifier {
                     try? await Task.sleep(nanoseconds: 25_000_000_000)
                 }
             }
-            .fullScreenCover(item: $center.request) { PlayerPage(request: $0) }
+            // While a source is being chosen the page it was asked from stays behind the list.
+            .fullScreenCover(item: $center.request) { r in PlayerPage(request: r).presentationBackground { if !r.choose { Color.black } } }
             .sheet(isPresented: $center.settings) { SettingsPage() }
             .modifier(TVRemoteHost())
             .alert("עוד אין תוספים", isPresented: Binding(get: { center.noAddons != nil }, set: { if !$0 { center.noAddons = nil } }), presenting: center.noAddons) { m in
@@ -124,14 +125,19 @@ struct PlayerPage: View {
     struct LongPress { let at: CGPoint; var high: CGFloat = 0; var pull: CGFloat = 0; var shut = false; var freeing = false; var calm = false }
     @State private var beside = false           // there is room for a panel next to the picture
     /// The sources are a long list, and stand beside the film. The rest is small and floats over it.
-    private var card: Panel? { beside && sheet == .sources ? sheet : nil }
+    private var card: Panel? { beside && !picking && sheet == .sources ? sheet : nil }
     private var menu: Panel? { sheet == .words || sheet == .sound || sheet == .devices ? sheet : nil }
     private var keysOn: Bool { shown && !locked && !curtain && card == nil && sheet != .episodes }
 
     enum Panel: String, Identifiable { case sources, words, sound, episodes, devices; var id: String { rawValue } }
     private struct Hand { var kind: Kind; var from: Double; var now: Double; enum Kind { case seek, light, volume } }
 
-    init(request: PlayRequest) { _model = StateObject(wrappedValue: PlayerModel(request)) }
+    @State private var picking: Bool             // only the list of sources, and nothing of the player yet
+
+    init(request: PlayRequest) {
+        _model = StateObject(wrappedValue: PlayerModel(request))
+        _picking = State(initialValue: request.choose)
+    }
 
     var body: some View {
         GeometryReader { g in
@@ -158,11 +164,12 @@ struct PlayerPage: View {
                 if let p = press { FastTrack(press: p, rate: model.rate).transition(.opacity) }
                 if fastLocked && press == nil { lockedSpeed.transition(.scale(scale: 0.6).combined(with: .opacity)) }
                 if locked && shown { unlock.transition(.opacity) }
-                if curtain { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
+                if curtain && !picking { WaitingShow(model: model, choose: { sheet = .sources }, close: leave, turn: lie) { curtain = false; rest() } }
                 if arrived { wordsNote.transition(.scale(scale: 0.8).combined(with: .opacity)) }
                 if let r = model.remark, !curtain { remark(r) }
                 if let o = offer { offered(o, g.size) }
                 if let s = model.upNext, let n = model.next, !curtain, sheet == nil { nextCard(n, s, g.size) }
+                if model.suggests, let why = model.poor, model.upNext == nil, !curtain, sheet == nil, !locked { translateCard(why, g.size) }
                 if let p = card { sidePanel(p, g.size) }
                 if let m = menu { smallMenu(m, g.size) }
                 if sheet == .episodes { episodes(g.size) }
@@ -170,14 +177,18 @@ struct PlayerPage: View {
             .onChange(of: g.size, initial: true) { _, s in beside = Pad.on || s.width > s.height }
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: sheet)
             .animation(.spring(response: 0.42, dampingFraction: 0.84), value: model.upNext == nil)
+            .animation(.spring(response: 0.42, dampingFraction: 0.84), value: model.suggests)
         }
         .ignoresSafeArea()
         .environment(\.layoutDirection, .leftToRight)       // time runs from left to right, also in Hebrew
         .background(Color.black.ignoresSafeArea())
+        .opacity(picking ? 0 : 1)
+        .allowsHitTesting(!picking)
+        .accessibilityHidden(picking)
         .statusBarHidden(!shown)
         .persistentSystemOverlays(shown ? .automatic : .hidden)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: Binding(get: { sheet == .sources && !beside }, set: { if !$0 && !beside { sheet = nil } }), onDismiss: rest) {
+        .sheet(isPresented: Binding(get: { sheet == .sources && (!beside || picking) }, set: { if !$0 && (!beside || picking) { sheet = nil } }), onDismiss: { if picking { leave() } else { rest() } }) {
             SourcesPanel(model: model) { sheet = nil; rest() }
                 .environment(\.layoutDirection, .rightToLeft)
                 .presentationDetents([.medium, .large])
@@ -186,6 +197,7 @@ struct PlayerPage: View {
         }
         .onAppear {
             if !Pad.on { PopcornDelegate.turns = [.landscape, .portrait] }
+            if picking { sheet = .sources }
             rest()
         }
         .onAppear { UIDevice.current.beginGeneratingDeviceOrientationNotifications() }
@@ -209,7 +221,12 @@ struct PlayerPage: View {
         .translationTask(model.translation) { session in await model.translate(with: session) }
         .onChange(of: model.paused) { _, on in if on { withAnimation { shown = true } } else { rest() } }
         .onChange(of: model.stage) { _, s in
-            if s == .choosing { sheet = .sources }
+            if s == .choosing { sheet = .sources } else if s != .looking, picking {
+                // One was chosen, or there is none: from here on it is the player.
+                if beside { sheet = nil }
+                withAnimation(.easeOut(duration: 0.35)) { picking = false }
+                if case .trouble = s { sheet = nil }
+            }
             if s == .on { rest() } else { curtain = true; if menu != nil { sheet = nil } }
         }
     }
@@ -358,6 +375,37 @@ struct PlayerPage: View {
         .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
         .animation(.easeInOut(duration: 0.3), value: keysOn)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// The Hebrew that was found is poor: a better one can be made.
+    private func translateCard(_ why: String, _ size: CGSize) -> some View {
+        let wide = size.width > size.height
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("לתרגם אוטומטית?").font(.system(size: 13, weight: .semibold))
+                Text(why).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.72)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            Text("לתרגם").font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
+                .padding(.horizontal, 13).frame(height: 32).background(Capsule().fill(.white))
+                .frame(height: 44).contentShape(Rectangle())
+                .press("לתרגם את הכתוביות אוטומטית. \(why)") { model.accept() }
+            Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 32, height: 32).background(Circle().fill(.white.opacity(0.16)))
+                .frame(height: 44).contentShape(Rectangle())
+                .press("להישאר עם הכתוביות האלה") { model.decline() }
+        }
+        .padding(.leading, 16).padding(.trailing, 7)
+        .frame(height: 50)
+        .environment(\.layoutDirection, .rightToLeft)
+        .frame(maxWidth: min(400, size.width - 32))
+        .fixedSize(horizontal: true, vertical: true)
+        .glassCard(25)
+        // Over the picture, where there are no words and no keys.
+        .padding(.top, keysOn ? (wide ? 84 : Self.edges.top + 110) : (wide ? 22 : Self.edges.top + 20))
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .animation(.easeInOut(duration: 0.3), value: keysOn)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     private func offered(_ o: Offer, _ size: CGSize) -> some View {
@@ -1399,10 +1447,16 @@ private struct WordsMenu: View {
     private func about(_ t: Track) -> String {
         "מובנות בסרט" + (t.partial ? " · קטעים בלבד" : t.name.range(of: "sdh|hearing", options: [.regularExpression, .caseInsensitive]) != nil ? " · לכבדי שמיעה" : "")
     }
+    /// Always there, also beside good Hebrew; first in the list when the Hebrew is poor.
+    private var translateRow: some View {
+        MenuRow(name: "תרגום אוטומטי", more: model.translating.map { "מתרגם… \(Int($0 * 100))%" } ?? model.poor ?? (Gemini.shared.on ? "עם Gemini, מתוך האנגלית" : "מתוך האנגלית"), on: false,
+                tag: model.poor != nil && model.translating == nil ? "מומלץ" : nil) { model.translate() }
+    }
     @ViewBuilder private var main: some View {
         let all = model.offered, on = model.picked != nil || model.tracks.contains { $0.kind == .subtitle && $0.on }
         let before = all.inside.count, count = before + all.outer.count, name = Language.name(all.language), whole = all.inside.contains { !$0.partial }
         MenuRow(name: "ללא כתוביות", on: !on) { model.pick(nil as OuterSubtitle?) }
+        if model.canTranslate, model.poor != nil { translateRow }
         ForEach(Array(all.inside.enumerated()), id: \.element.id) { i, t in
             MenuRow(name: count == 1 ? name : "\(name) \(i + 1)", more: about(t), on: t.on && model.picked == nil, tag: i == 0 && whole ? "מומלץ" : nil) { model.pick(t) }
         }
@@ -1410,9 +1464,7 @@ private struct WordsMenu: View {
             MenuRow(name: count == 1 ? name : "\(name) \(before + i + 1)", more: [s.addon, WordsFit.made(s.release ?? s.name)].compactMap { $0 }.joined(separator: " · "),
                     on: model.picked == s, tag: s.id == model.advised && !whole ? "מומלץ" : nil) { model.pick(s) }
         }
-        if model.canTranslate {
-            MenuRow(name: "תרגום לעברית", more: model.translating.map { "מתרגם… \(Int($0 * 100))%" } ?? (Gemini.shared.on ? "עם Gemini, מתוך האנגלית" : "אוטומטי, מתוך האנגלית"), on: false) { model.translate() }
-        }
+        if model.canTranslate, model.poor == nil { translateRow }
         if !model.vetted, count < 12 {
             HStack(spacing: 9) {
                 ProgressView().controlSize(.small).tint(.white)

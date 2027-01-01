@@ -19,6 +19,25 @@ enum WordsFit {
         return part > 1.04 ? -8 : part < 0.6 ? -8 : part < 0.8 ? -1 : 2
     }
 
+    /// Filmed in a cinema, or leaked before its time. What is found in Hebrew for those is mostly bad.
+    static func leaked(_ video: String) -> Bool { kind(Set(words(video))) == "cam" || video.range(of: "\\b(hd|cam)[ ._-]?rip\\b|screener|\\bscr\\b|leaked|telecine|\\bhdtc\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+
+    /// Why this Hebrew isn't good enough. nil: it is. `share`: how many of its lines begin where the film has one; nil when nobody knows.
+    static func poor(_ he: [Cue], beside en: [Cue], length: Double, share: Double?, leaked: Bool) -> String? {
+        // What only describes sounds is mostly left out in Hebrew, and that is fine.
+        let said = en.filter { $0.text.range(of: "^\\s*[\\[(♪][^\\n]*[\\])♪]\\s*$", options: .regularExpression) == nil }.count
+        if said > 60, Double(he.count) < Double(said) * 0.55 { return "יש מעט מאוד כתוביות בעברית" }
+        if let end = he.last?.to, length > 1200 {
+            if end < length * 0.75, (en.last?.to ?? 0) > length * 0.82 { return "הכתוביות בעברית נגמרות באמצע" }
+            if share == nil, end > length * 1.04 { return "הכתוביות בעברית לא מתאימות לגרסה הזאת" }
+        }
+        if let share, share < 0.6 { return "הכתוביות בעברית לא מתאימות לגרסה הזאת" }
+        let own = he.filter { $0.text.range(of: "[\\u05D0-\\u05EA]", options: .regularExpression) != nil }.count
+        if Double(own) < Double(he.count) * 0.75 { return "חלק מהכתוביות לא בעברית" }
+        if leaked, share == nil { return "בסרט מודלף הכתוביות בעברית לרוב חלשות" }
+        return nil
+    }
+
     /// What they are written in, by the letters and the commonest words. "": neither.
     static func tongue(_ cues: [Cue]) -> String {
         let some = cues.prefix(400)

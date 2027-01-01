@@ -56,8 +56,10 @@ struct WaitingShow: View {
             Buzz.shared.warm()
             world.pot = true
             world.potLeft = 0.37            // the crank is only on the right
-            world.simmering = !hot
+            world.simmering = true
             world.zoom = Pad.on ? 1.6 : 1
+            // The source was chosen before this page came up.
+            if hot { start = Date(); world.boil(); Buzz.shared.play(.boil) }
         }
         .onChange(of: hot) { _, on in
             guard on else { world.simmering = true; return }

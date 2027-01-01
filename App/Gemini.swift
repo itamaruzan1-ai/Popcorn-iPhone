@@ -36,8 +36,18 @@ final class Gemini: ObservableObject {
         Self.write(k)
         tired = [:]
         on = true
+        // The TV at home translates too, and nobody types a key with a remote.
+        UserDefaults.standard.set(false, forKey: "gemini.told")
+        UserDefaults.standard.set(false, forKey: "gemini.forgot")
+        TVLink.shared.wishes()
     }
-    func forget() { Self.write(nil); models = nil; on = false }
+    func forget() {
+        Self.write(nil); models = nil; on = false
+        UserDefaults.standard.set(true, forKey: "gemini.forgot")
+        TVLink.shared.wishes()
+    }
+    /// Only for the owner's TV, over the locked line between the two. nil: nothing to say, "": it was taken out.
+    static var forTV: String? { read() ?? (UserDefaults.standard.bool(forKey: "gemini.forgot") ? "" : nil) }
 
     private static func list(_ key: String) async throws -> [String] {
         let (d, code) = try await call("models?pageSize=200", key, nil)
@@ -230,12 +240,12 @@ struct GeminiPage: View {
                 }
                 if let said { Text(said).font(.callout).foregroundStyle(.red) }
             } footer: {
-                Text("המפתח נשמר רק במחזיק המפתחות של המכשיר הזה. ל-Gemini נשלחות שורות הכתוביות ופרטי הסרט. במסלול החינמי גוגל רשאית להשתמש בהם לשיפור המוצרים שלה.")
+                Text("המפתח נשמר במחזיק המפתחות של המכשיר הזה, ועובר מוצפן רק לטלוויזיה שחיברת. ל-Gemini נשלחות שורות הכתוביות ופרטי הסרט. במסלול החינמי גוגל רשאית להשתמש בהם לשיפור המוצרים שלה.")
             }
             Section {
                 Toggle("לתרגם לבד כשאין עברית", isOn: $auto)
             } footer: {
-                Text("כשהוא כבוי, מתרגמים מתפריט הכתוביות בנגן. בלי מפתח התרגום הוא של אפל, והוא דורש iOS 27.")
+                Text("כשהכתוביות בעברית חלשות או לא מתאימות, הנגן מציע לתרגם. אפשר תמיד לתרגם מתפריט הכתוביות, גם כשיש עברית. בלי מפתח התרגום הוא של אפל, והוא דורש iOS 27.")
             }
         }
         .navigationTitle("תרגום כתוביות")
