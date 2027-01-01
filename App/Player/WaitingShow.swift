@@ -188,7 +188,7 @@ struct WaitingShow: View {
             .allowsHitTesting(false)
     }
 
-    private static let grains: [Image] = (1...4).map { Image("Corn\($0)") }
+    private static let grains: [Image] = KernelArt.images.map { Image(uiImage: $0) }
     private static func chance(_ i: Int, _ salt: Double) -> Double { let v = sin(Double(i) * 12.9898 + salt * 78.233) * 43758.5453; return v - v.rounded(.down) }
 
     /// Handfuls are thrown in from the sides of the screen, never from under the poster. What lies in the pot hops as it gets warm.
@@ -200,7 +200,7 @@ struct WaitingShow: View {
                 var c = ctx
                 c.translateBy(x: x, y: y)
                 c.rotate(by: .radians(turn))
-                c.draw(pictures[i % 4], in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+                c.draw(pictures[i % pictures.count], in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
             }
             let side = Double(p.pot.width) * 0.075, rim = Double(p.pot.minY + p.pot.height * 0.085), half = Double(p.pot.width) * 0.29, middle = Double(p.pot.midX)
             // There is corn in the pot from the first moment. It rises as more comes, and gets lower as it pops.
