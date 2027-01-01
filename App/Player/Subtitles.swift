@@ -398,6 +398,18 @@ struct SubtitleStyle: Codable, Equatable {
     private static func told() { UserDefaults.standard.set(true, forKey: "font.untold"); TVLink.shared.wishes() }
 }
 
+private struct WordsEdge: ViewModifier {
+    let edge: Double, thin: Bool, shade: Double?
+    func body(content: Content) -> some View {
+        let first: Double = min(1, (thin ? 1.0 : 0.9) * edge), second: Double = min(1, (thin ? 0.9 : 0.6) * edge)
+        let usual: Double = (thin ? 0.15 : 0.4) * min(1, edge), soft: Double = shade.map { $0 * 0.95 } ?? usual, wide: Double = shade.map { 3 + 4 * $0 } ?? 5 * edge
+        return content
+            .shadow(color: .black.opacity(first), radius: (thin ? 0.5 : 0.8) * edge)
+            .shadow(color: .black.opacity(second), radius: (thin ? 0.6 : 1.2) * edge)
+            .shadow(color: .black.opacity(soft), radius: wide, y: 1)
+    }
+}
+
 struct SubtitleText: View {
     let text: String
     let style: SubtitleStyle
@@ -415,7 +427,7 @@ struct SubtitleText: View {
                 .lineSpacing(2)
                 .lineLimit(tight ? max(1, text.split(separator: "\n").count) : nil).minimumScaleFactor(tight ? 0.5 : 1)
                 // A thin edge that is read on snow too, and a soft shade around it.
-                .shadow(color: .black.opacity(min(1, (style.thin ? 1 : 0.9) * edge)), radius: (style.thin ? 0.5 : 0.8) * edge).shadow(color: .black.opacity(min(1, (style.thin ? 0.9 : 0.6) * edge)), radius: (style.thin ? 0.6 : 1.2) * edge).shadow(color: .black.opacity(style.shade.map { $0 * 0.95 } ?? (style.thin ? 0.15 : 0.4) * min(1, edge)), radius: style.shade.map { 3 + 4 * $0 } ?? 5 * edge, y: 1)
+                .modifier(WordsEdge(edge: edge, thin: style.thin, shade: style.shade))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))

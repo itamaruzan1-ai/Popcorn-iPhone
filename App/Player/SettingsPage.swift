@@ -459,13 +459,18 @@ private struct SubtitleSettings: View {
         }
     }
 
+    private func shown(_ l: SubtitleStyle.Look, _ on: Bool) -> SubtitleStyle {
+        var s = l == .own && on ? style : style.with(l)
+        s.size = 1
+        return s
+    }
     private func look(_ l: SubtitleStyle.Look) -> some View {
         let on = style.ready == l
         return Button { Haptics.tick(); withAnimation(.easeOut(duration: 0.2)) { style = style.with(l) } } label: {
             VStack(spacing: 7) {
                 ZStack {
                     LinearGradient(colors: [Color(red: 0.2, green: 0.28, blue: 0.43), Color(red: 0.66, green: 0.41, blue: 0.25)], startPoint: .top, endPoint: .bottom)
-                    SubtitleText(text: "אבג", style: { var s = l == .own && on ? style : style.with(l); s.size = 1; return s }(), screen: CGSize(width: 330, height: 330), tight: true)
+                    SubtitleText(text: "אבג", style: shown(l, on), screen: CGSize(width: 330, height: 330), tight: true)
                 }
                 .frame(height: 62)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -477,24 +482,36 @@ private struct SubtitleSettings: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
+    private func sample(_ id: String) -> Font {
+        var s = SubtitleStyle()
+        s.face = id
+        s.weight = 1
+        return Font(s.font(21) as CTFont)
+    }
+    private func removeFont() {
+        OwnFont.drop()
+        if style.face == "mine" { style.face = nil }
+        turn += 1
+    }
+    private func face(_ id: String, _ name: String) -> some View {
+        let on = style.letters == id, shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Button { Haptics.tick(); style.face = id } label: {
+            VStack(spacing: 3) {
+                Text("אבג").font(sample(id)).foregroundStyle(.white)
+                Text(name).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+            }
+            .frame(width: 66, height: 72)
+            .background(shape.fill(.white.opacity(0.06)))
+            .overlay(shape.strokeBorder(.white.opacity(on ? 1 : 0), lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .contextMenu { if id == "mine" { Button("הסרת הגופן", systemImage: "trash", role: .destructive, action: removeFont) } }
+    }
     private var fonts: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(SubtitleStyle.faces, id: \.id) { f in
-                    let on = style.letters == f.id
-                    Button { Haptics.tick(); style.face = f.id } label: {
-                        VStack(spacing: 3) {
-                            Text("אבג").font(Font({ var s = SubtitleStyle(); s.face = f.id; s.weight = 1; return s }().font(21) as CTFont)).foregroundStyle(.white)
-                            Text(f.name).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
-                        }
-                        .frame(width: 66, height: 72)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(on ? 1 : 0), lineWidth: 2))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                    .contextMenu { if f.id == "mine" { Button("הסרת הגופן", systemImage: "trash", role: .destructive) { OwnFont.drop(); if style.face == "mine" { style.face = nil }; turn += 1 } } }
-                }
+                ForEach(SubtitleStyle.faces, id: \.id) { f in face(f.id, f.name) }
                 Button { picking = true } label: {
                     VStack(spacing: 5) {
                         Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
