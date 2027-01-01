@@ -1554,7 +1554,7 @@ private struct WordsMenu: View {
     @ViewBuilder private var look: some View {
         VStack(alignment: .leading, spacing: 12) {
             line("גופן") { Chips(names: SubtitleStyle.faces.map(\.name), on: SubtitleStyle.faces.firstIndex { $0.id == model.style.letters } ?? 0) { model.style.face = SubtitleStyle.faces[$0].id } }
-            line("משקל") { Chips(names: Array(SubtitleStyle.weights.prefix(model.style.letters == "arial" ? 2 : 3)), on: model.style.strength) { model.style.weight = $0 } }
+            line("משקל") { Chips(names: Array(SubtitleStyle.weights.prefix(model.style.weights)), on: model.style.strength) { model.style.weight = $0 } }
             line("צבע") { dots }
             Rectangle().fill(.white.opacity(0.1)).frame(height: 0.7)
             StyleBars(style: $model.style, window: false)
@@ -1794,6 +1794,9 @@ private struct StyleBars: View {
 
 struct StyleSection: View {
     @Binding var style: SubtitleStyle
+    @State private var picking = false
+    @State private var wrong: String?
+    @State private var turn = 0
     var body: some View {
         Section("מראה") {
             ZStack {
@@ -1805,9 +1808,16 @@ struct StyleSection: View {
             StyleBars(style: $style)
             .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
             .listRowSeparator(.hidden)
-            Picker("גופן", selection: Binding(get: { style.letters }, set: { style.face = $0 })) { ForEach(SubtitleStyle.faces, id: \.id) { Text($0.name).tag($0.id) } }
+            Picker("גופן", selection: Binding(get: { style.letters }, set: { style.face = $0 })) { ForEach(SubtitleStyle.faces, id: \.id) { Text($0.name).tag($0.id) } }.id(turn)
+            Button(OwnFont.there ? "החלפת הגופן שלי" : "גופן משלי…") { picking = true }
+                .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
+                    guard case .success(let u) = r else { return }
+                    do { try OwnFont.take(u); style.face = "mine"; style.weight = nil; turn += 1; Haptics.success() } catch { wrong = (error as? OwnFont.Trouble)?.errorDescription ?? "הקובץ לא נפתח." }
+                }
+                .alert(wrong ?? "", isPresented: Binding(get: { wrong != nil }, set: { if !$0 { wrong = nil } })) { Button("הבנתי") {} }
+            if OwnFont.there { Button("הסרת הגופן שלי", role: .destructive) { OwnFont.drop(); if style.face == "mine" { style.face = nil }; turn += 1 } }
             Picker("עובי", selection: Binding(get: { style.strength }, set: { style.weight = $0 })) {
-                ForEach(0..<(style.letters == "arial" ? 2 : 3), id: \.self) { Text(SubtitleStyle.weights[$0]).tag($0) }
+                ForEach(0..<style.weights, id: \.self) { Text(SubtitleStyle.weights[$0]).tag($0) }
             }
             Picker("צבע", selection: $style.color) {
                 ForEach(SubtitleStyle.colors.indices, id: \.self) { Text(SubtitleStyle.colors[$0].name).tag($0) }

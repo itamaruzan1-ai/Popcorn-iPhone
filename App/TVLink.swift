@@ -213,6 +213,7 @@ final class TVLink: ObservableObject {
         q["phone"] = Pad.on ? "האייפד" : "האייפון"
         if let name, device.kind != .tv { q["tv"] = name }
         if device.kind == .tv, let k = Gemini.forTV { q["gemini"] = k }
+        if device.kind == .tv, let f = OwnFont.data { q["font"] = f.base64EncodedString() }
         let a = try await ask(q, .code(code), at: device.id, wait: 60)
         PairKey.write((a["token"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { $0.count == 32 ? $0 : nil } ?? key)
         if device.kind == .tv { know(device.id) } else if name == nil, let tv = a["tv"] as? String { know(tv) }
@@ -270,9 +271,13 @@ final class TVLink: ObservableObject {
         guard paired, let name, !AddonStore.shared.addons.isEmpty else { return nil }
         var q = settings
         if let k = Gemini.forTV { q["gemini"] = k }
+        // Empty when it was taken out.
+        let font = d.bool(forKey: "font.untold")
+        if font { q["font"] = OwnFont.data?.base64EncodedString() ?? "" }
         guard let a = try? await ask("addons", q, of: Device(id: name), wait: 60) else { return nil }
         // An older Popcorn on the TV doesn't know it, and hears it again after it was updated.
         if q["gemini"] != nil, a["gemini"] != nil { d.set(true, forKey: "gemini.told"); d.set(false, forKey: "gemini.forgot") }
+        if font, a["font"] != nil { d.set(false, forKey: "font.untold") }
         return a["addons"] as? Int
     }
 
@@ -290,7 +295,8 @@ final class TVLink: ObservableObject {
     private func catchUp() async {
         let d = UserDefaults.standard
         let key = Gemini.shared.on && !d.bool(forKey: "gemini.told") && !keyTried
-        guard d.bool(forKey: "tv.untold") || key else { return }
+        let font = d.bool(forKey: "font.untold") && !keyTried       // an older Popcorn on the TV doesn't know it yet
+        guard d.bool(forKey: "tv.untold") || key || font else { return }
         keyTried = true
         d.set(false, forKey: "tv.untold")
         if await tell() == nil { d.set(true, forKey: "tv.untold") }

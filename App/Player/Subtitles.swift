@@ -281,12 +281,17 @@ struct SubtitleStyle: Codable, Equatable {
     var weight: Int?            // 0 plain, 1 bold, 2 heavy
     static let usualPip = 1.3
 
-    static let faces: [(id: String, name: String)] = [("clean", "נקי"), ("arial", "Arial"), ("apple", "Apple"), ("heebo", "Heebo"), ("rubik", "Rubik")]
+    static var faces: [(id: String, name: String)] { usual + (OwnFont.there ? [(id: "mine", name: "שלי")] : []) }
+    private static let usual: [(id: String, name: String)] = [("clean", "נקי"), ("arial", "Arial"), ("apple", "Apple"), ("heebo", "Heebo"), ("rubik", "Rubik")]
     static let weights = ["רגיל", "מודגש", "עבה"]
     /// The usual one: plain letters with a hair of an edge, as on the streaming services.
-    var letters: String { face ?? "clean" }
+    var letters: String { face == "mine" && !OwnFont.there ? "clean" : face ?? "clean" }
+    /// Plain letters take a hair of an edge, and no shade.
+    var thin: Bool { letters == "clean" || letters == "mine" }
+    /// How many weights there are of it.
+    var weights: Int { letters == "mine" ? 1 : letters == "arial" ? 2 : 3 }
     /// Arial has only two.
-    var strength: Int { min(weight ?? (bold == true ? 2 : letters == "clean" ? 0 : 1), letters == "arial" ? 1 : 2) }
+    var strength: Int { min(weight ?? (bold == true ? 2 : letters == "clean" ? 0 : 1), weights - 1) }
     private static let ours: Void = {
         for u in Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? [] { CTFontManagerRegisterFontsForURL(u as CFURL, .process, nil) }
     }()
@@ -300,6 +305,7 @@ struct SubtitleStyle: Codable, Equatable {
                                                       .cascadeList: [UIFontDescriptor(fontAttributes: [.name: strength == 0 ? "ArialHebrew" : "ArialHebrew-Bold"])]])
             return UIFont(descriptor: d, size: points)
         case "clean": return strength == 0 ? UIFont(name: "PopcornWords", size: points) ?? system : UIFont(name: ["Heebo-Bold", "Heebo-Black"][strength - 1], size: points) ?? system
+        case "mine": return OwnFont.font(points) ?? UIFont(name: "PopcornWords", size: points) ?? system
         case "heebo": return UIFont(name: ["Heebo-Regular", "Heebo-Bold", "Heebo-Black"][strength], size: points) ?? system
         case "rubik": return UIFont(name: ["Rubik-Regular", "Rubik-Bold", "Rubik-Black"][strength], size: points) ?? system
         default: return strength == 0 ? UIFont.systemFont(ofSize: points, weight: .medium) : system
@@ -320,6 +326,52 @@ struct SubtitleStyle: Codable, Equatable {
     }
 }
 
+/// A font the owner has on the phone. It stays here and on the paired TV: it isn't part of the app, and not of the backup.
+@MainActor enum OwnFont {
+    enum Trouble: LocalizedError {
+        case strange, large, mute
+        var errorDescription: String? {
+            switch self {
+            case .strange: "זה לא קובץ גופן. צריך קובץ ttf או otf. אם קיבלת zip, לחיצה עליו בקבצים פותחת אותו."
+            case .large: "הקובץ גדול מדי, עד 2 מגה."
+            case .mute: "אין בגופן הזה אותיות בעברית."
+            }
+        }
+    }
+    nonisolated private static var place: URL { URL.applicationSupportDirectory.appending(path: "words-mine.font") }
+    nonisolated(unsafe) private static var made: CTFontDescriptor?
+    nonisolated(unsafe) private static var looked = false
+    nonisolated private static func descriptor() -> CTFontDescriptor? {
+        if !looked { looked = true; made = (try? Data(contentsOf: place)).flatMap { CTFontManagerCreateFontDescriptorFromData($0 as CFData) } }
+        return made
+    }
+    nonisolated static var there: Bool { descriptor() != nil }
+    nonisolated static var data: Data? { try? Data(contentsOf: place) }
+    nonisolated static var name: String { descriptor().flatMap { CTFontDescriptorCopyAttribute($0, kCTFontDisplayNameAttribute) as? String } ?? "" }
+    /// What is missing in it, often digits and English, comes from ours.
+    nonisolated static func font(_ points: Double) -> UIFont? {
+        guard let d = descriptor() else { return nil }
+        let more = [kCTFontCascadeListAttribute: [CTFontDescriptorCreateWithNameAndSize("PopcornWords" as CFString, 0)]] as CFDictionary
+        return CTFontCreateWithFontDescriptor(CTFontDescriptorCreateCopyWithAttributes(d, more), points, nil) as UIFont
+    }
+    static func take(_ u: URL) throws {
+        let open = u.startAccessingSecurityScopedResource()
+        defer { if open { u.stopAccessingSecurityScopedResource() } }
+        let d = try Data(contentsOf: u)
+        guard d.count < 2_000_000 else { throw Trouble.large }
+        guard let f = CTFontManagerCreateFontDescriptorFromData(d as CFData) else { throw Trouble.strange }
+        var letter: [UniChar] = [0x5D0], glyph: [CGGlyph] = [0]
+        guard CTFontGetGlyphsForCharacters(CTFontCreateWithFontDescriptor(f, 20, nil), &letter, &glyph, 1) else { throw Trouble.mute }
+        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+        try d.write(to: place, options: .atomic)
+        var v = place, r = URLResourceValues(); r.isExcludedFromBackup = true; try? v.setResourceValues(r)
+        made = f; looked = true
+        told()
+    }
+    static func drop() { try? FileManager.default.removeItem(at: place); made = nil; looked = true; told() }
+    private static func told() { UserDefaults.standard.set(true, forKey: "font.untold"); TVLink.shared.wishes() }
+}
+
 struct SubtitleText: View {
     let text: String
     let style: SubtitleStyle
@@ -337,7 +389,7 @@ struct SubtitleText: View {
                 .lineSpacing(2)
                 .lineLimit(tight ? max(1, text.split(separator: "\n").count) : nil).minimumScaleFactor(tight ? 0.5 : 1)
                 // A thin edge that is read on snow too, and a soft shade around it.
-                .shadow(color: .black.opacity(min(1, (style.letters == "clean" ? 1 : 0.9) * edge)), radius: (style.letters == "clean" ? 0.5 : 0.8) * edge).shadow(color: .black.opacity(min(1, (style.letters == "clean" ? 0.9 : 0.6) * edge)), radius: (style.letters == "clean" ? 0.6 : 1.2) * edge).shadow(color: .black.opacity((style.letters == "clean" ? 0.15 : 0.4) * min(1, edge)), radius: 5 * edge, y: 1)
+                .shadow(color: .black.opacity(min(1, (style.thin ? 1 : 0.9) * edge)), radius: (style.thin ? 0.5 : 0.8) * edge).shadow(color: .black.opacity(min(1, (style.thin ? 0.9 : 0.6) * edge)), radius: (style.thin ? 0.6 : 1.2) * edge).shadow(color: .black.opacity((style.thin ? 0.15 : 0.4) * min(1, edge)), radius: 5 * edge, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))
