@@ -170,6 +170,7 @@ struct PlayerPage: View {
                 if let r = model.remark, !curtain { remark(r) }
                 if let o = offer { offered(o, g.size) }
                 if let s = model.upNext, let n = model.next, !curtain, sheet == nil { nextCard(n, s, g.size) }
+                if let s = model.skip, model.upNext == nil, !curtain, sheet == nil, !locked { skipKey(s, g.size) }
                 if model.suggests, let why = model.poor, model.upNext == nil, !curtain, sheet == nil, !locked { translateCard(why, g.size) }
                 if let p = card { sidePanel(p, g.size) }
                 if let m = menu { smallMenu(m, g.size) }
@@ -179,6 +180,7 @@ struct PlayerPage: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: sheet)
             .animation(.spring(response: 0.42, dampingFraction: 0.84), value: model.upNext == nil)
             .animation(.spring(response: 0.42, dampingFraction: 0.84), value: model.suggests)
+            .animation(.spring(response: 0.42, dampingFraction: 0.84), value: model.skip)
         }
         .ignoresSafeArea()
         .environment(\.layoutDirection, .leftToRight)       // time runs from left to right, also in Hebrew
@@ -346,6 +348,18 @@ struct PlayerPage: View {
         }
     }
     /// The next episode is about to begin: now, or not at all.
+    private func skipKey(_ s: Skips.Span, _ size: CGSize) -> some View {
+        let wide = size.width > size.height
+        return Text(s.part.rawValue).font(.system(size: 15, weight: .semibold)).foregroundStyle(.black)
+            .padding(.horizontal, 20).frame(height: 42).background(Capsule().fill(.white)).shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+            .press(s.part.rawValue) { model.skipIt() }
+            .padding(.trailing, max(20, Self.edges.right + (wide ? 12 : 0)))
+            .padding(.bottom, keysOn ? (wide ? 96 : Self.edges.bottom + 150) : (wide ? 30 : Self.edges.bottom + 44))
+            .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+            .animation(.easeInOut(duration: 0.3), value: keysOn)
+            .transition(.opacity)
+    }
+
     private func nextCard(_ e: Episode, _ seconds: Int, _ size: CGSize) -> some View {
         let wide = size.width > size.height
         // Small, in the corner: the end of the film is still watched.

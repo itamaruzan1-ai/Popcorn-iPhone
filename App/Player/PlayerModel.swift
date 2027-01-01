@@ -13,6 +13,7 @@ enum Prefs {
     static var mostMobile: Int { d.object(forKey: "mostLinesMobile") as? Int ?? 1080 }
     static var jump: Double { Double(d.object(forKey: "jump") as? Int ?? 10) }
     static var next: Bool { d.object(forKey: "autoNext") as? Bool ?? true }
+    static var skips: Bool { d.object(forKey: "skipIntro") as? Bool ?? true }
     static var sync: Bool { d.object(forKey: "autoSync") as? Bool ?? true }
     static var original: Bool { d.object(forKey: "originalSound") as? Bool ?? true }
     static var floats: Bool { d.object(forKey: "autoFloat") as? Bool ?? true }
@@ -65,6 +66,10 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var outer: [OuterSubtitle] = []
     @Published private(set) var picked: OuterSubtitle?
     @Published private(set) var next: Episode?
+    /// The opening that is on now, and can be skipped.
+    @Published private(set) var skip: Skips.Span?
+    private var spans: [Skips.Span] = [], spansAsked = false, passed: Skips.Span?
+    func skipIt() { guard let s = skip else { return }; passed = s; skip = nil; seek(s.to) }
     @Published private(set) var upNext: Int?        // seconds until the next episode begins, near the end of this one
     private var stays = false                       // "not now": it ends here
     @Published var closing = false
@@ -177,6 +182,7 @@ final class PlayerModel: ObservableObject {
         if hand == nil, RuleBook.shared[match] == .auto, let m = Liked.mark(match), let a = AddonStore.shared.addons.first(where: { $0.on && $0.name == m.addon }) { hand = (a.id, m.dub) }
         stage = .looking
         fault = nil
+        spans = []; spansAsked = false; passed = nil; skip = nil
         unanswered = []
         answers = [:]
         checked = []
@@ -1064,6 +1070,13 @@ final class PlayerModel: ObservableObject {
             guardian?.cancel()
         }
         clock.time = t
+        if !spansAsked, Prefs.skips, isTV, let e = episode, length > 300, !root.isEmpty {
+            spansAsked = true
+            let imdb = root.first { $0.hasPrefix("tt") }, tmdb = match.tmdb, long = length
+            Task { let l = await Skips.of(tmdb: tmdb, imdb: imdb, season: e.season, episode: e.number, length: long); if episode?.id == e.id { spans = l } }
+        }
+        let open = spans.first { $0 != passed && t >= $0.from && t < $0.to - 2 }
+        if open != skip { skip = open }
         if !warmed, Prefs.next, let n = next, length > 300, length - t < 150 {
             warmed = true
             AddonStore.shared.warm(type: type, ids: numbers(n))

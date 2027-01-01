@@ -15,6 +15,7 @@ struct SettingsPage: View {
     @AppStorage("mostLinesMobile") private var mobile = 1080
     @AppStorage("jump") private var jump = 10
     @AppStorage("autoNext") private var next = true
+    @AppStorage("skipIntro") private var skips = true
     @AppStorage("originalSound") private var original = true
     @AppStorage("autoSync") private var sync = true
     @AppStorage("autoFloat") private var float = true
@@ -66,6 +67,7 @@ struct SettingsPage: View {
                 }
                 Section("נגן") {
                     Toggle("לעבור לבד לפרק הבא", isOn: $next)
+                    Toggle("כפתור דילוג על ההקדמה", isOn: $skips)
                     Toggle("חלון צף כשיוצאים מהאפליקציה", isOn: $float)
                     Toggle("להמשיך לשמוע כשהאפליקציה ברקע", isOn: $behind)
                     Toggle("תמיד בשמע המקורי", isOn: $original)

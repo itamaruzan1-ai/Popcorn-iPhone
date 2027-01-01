@@ -257,11 +257,12 @@ struct SubtitleStyle: Codable, Equatable {
     var weight: Int?            // 0 plain, 1 bold, 2 heavy
     static let usualPip = 1.3
 
-    static let faces: [(id: String, name: String)] = [("arial", "Arial"), ("apple", "Apple"), ("heebo", "Heebo"), ("rubik", "Rubik")]
+    static let faces: [(id: String, name: String)] = [("clean", "נקי"), ("arial", "Arial"), ("apple", "Apple"), ("heebo", "Heebo"), ("rubik", "Rubik")]
     static let weights = ["רגיל", "מודגש", "עבה"]
-    var letters: String { face ?? "arial" }
+    /// The usual one: plain letters with a hair of an edge, as on the streaming services.
+    var letters: String { face ?? "clean" }
     /// Arial has only two.
-    var strength: Int { min(weight ?? (bold == true ? 2 : 1), letters == "arial" ? 1 : 2) }
+    var strength: Int { min(weight ?? (bold == true ? 2 : letters == "clean" ? 0 : 1), letters == "arial" ? 1 : 2) }
     private static let ours: Void = {
         for u in Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? [] { CTFontManagerRegisterFontsForURL(u as CFURL, .process, nil) }
     }()
@@ -274,6 +275,7 @@ struct SubtitleStyle: Codable, Equatable {
             let d = UIFontDescriptor(fontAttributes: [.name: strength == 0 ? "ArialMT" : "Arial-BoldMT",
                                                       .cascadeList: [UIFontDescriptor(fontAttributes: [.name: strength == 0 ? "ArialHebrew" : "ArialHebrew-Bold"])]])
             return UIFont(descriptor: d, size: points)
+        case "clean": return strength == 0 ? UIFont(name: "PopcornWords", size: points) ?? system : UIFont(name: ["Heebo-Bold", "Heebo-Black"][strength - 1], size: points) ?? system
         case "heebo": return UIFont(name: ["Heebo-Regular", "Heebo-Bold", "Heebo-Black"][strength], size: points) ?? system
         case "rubik": return UIFont(name: ["Rubik-Regular", "Rubik-Bold", "Rubik-Black"][strength], size: points) ?? system
         default: return strength == 0 ? UIFont.systemFont(ofSize: points, weight: .medium) : system
@@ -311,7 +313,7 @@ struct SubtitleText: View {
                 .lineSpacing(2)
                 .lineLimit(tight ? max(1, text.split(separator: "\n").count) : nil).minimumScaleFactor(tight ? 0.5 : 1)
                 // A thin edge that is read on snow too, and a soft shade around it.
-                .shadow(color: .black.opacity(min(1, 0.9 * edge)), radius: 0.8 * edge).shadow(color: .black.opacity(min(1, 0.6 * edge)), radius: 1.2 * edge).shadow(color: .black.opacity(0.4 * min(1, edge)), radius: 5 * edge, y: 1)
+                .shadow(color: .black.opacity(min(1, (style.letters == "clean" ? 1 : 0.9) * edge)), radius: (style.letters == "clean" ? 0.5 : 0.8) * edge).shadow(color: .black.opacity(min(1, (style.letters == "clean" ? 0.9 : 0.6) * edge)), radius: (style.letters == "clean" ? 0.6 : 1.2) * edge).shadow(color: .black.opacity((style.letters == "clean" ? 0.15 : 0.4) * min(1, edge)), radius: 5 * edge, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(style.back)))
