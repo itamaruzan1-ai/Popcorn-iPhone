@@ -14,8 +14,8 @@ enum WaitLook: String, CaseIterable, Identifiable {
 final class BagFrames: @unchecked Sendable {
     static let swelling = 78, tearing = 31
     /// The part of the drawn picture that the files hold, and where the full bag itself lies in the whole picture. In shares of it.
-    static let crop = CGRect(x: 0.0000, y: 0.0000, width: 1.0000, height: 1.0000)
-    static let bag = CGRect(x: 0.118, y: 0.262, width: 0.712, height: 0.478), ratio = 840.0 / 1080
+    static let crop = CGRect(x: 0.10741, y: 0.14048, width: 0.75, height: 0.69048)
+    static let bag = CGRect(x: 0.146, y: 0.263, width: 0.698, height: 0.476), ratio = 840.0 / 1080
 
     private static func file(_ name: String) -> String? { Bundle.main.path(forResource: name, ofType: "webp", inDirectory: "Bag") }
     private static func load(_ name: String) -> UIImage? { file(name).flatMap(UIImage.init(contentsOfFile:)).map { $0.preparingForDisplay() ?? $0 } }
