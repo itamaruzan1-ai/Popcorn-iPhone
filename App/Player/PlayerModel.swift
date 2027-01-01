@@ -1080,7 +1080,11 @@ final class PlayerModel: ObservableObject {
             let imdb = root.first { $0.hasPrefix("tt") }, tmdb = match.tmdb, long = length
             Task { let l = await Skips.of(tmdb: tmdb, imdb: imdb, season: e.season, episode: e.number, length: long); if episode?.id == e.id { spans = l } }
         }
-        let open = spans.first { $0 != passed && t >= $0.from && t < $0.to - 2 }
+        let gone = passed
+        let open: Skips.Span? = spans.first { (s: Skips.Span) -> Bool in
+            if s == gone { return false }
+            return s.from <= t && t < s.to - 2
+        }
         if open != skip { skip = open }
         if !warmed, Prefs.next, let n = next, length > 300, length - t < 150 {
             warmed = true
