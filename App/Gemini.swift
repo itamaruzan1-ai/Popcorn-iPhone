@@ -218,6 +218,8 @@ enum Maker: String, CaseIterable, Identifiable {
     var by: String { self == .gemini ? "באמצעות Gemini" : "באמצעות Apple" }
     var about: String { self == .gemini ? "תרגום באמצעות AI" : "תרגום של אפל, על המכשיר" }
     var icon: String { self == .gemini ? "GeminiLogo" : "AppleTranslate" }
+    /// In one color, where it is only one of the choices.
+    var plain: String { self == .gemini ? "GeminiMono" : "AppleTranslateMono" }
 }
 
 extension Prefs {

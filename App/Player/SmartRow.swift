@@ -168,7 +168,7 @@ struct MakerMenu: View {
                     close()
                 } label: {
                     HStack(spacing: 11) {
-                        Image(m.icon).resizable().scaledToFit().frame(width: 24, height: 24)
+                        Image(model.maker == m ? m.icon : m.plain).resizable().scaledToFit().frame(width: 24, height: 24)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(m.name).font(.system(size: 15, weight: .semibold))
                             Text(about(m)).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.8)

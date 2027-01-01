@@ -382,6 +382,7 @@ struct PlayerPage: View {
     private func translateCard(_ why: String, _ size: CGSize) -> some View {
         let wide = size.width > size.height
         return HStack(spacing: 10) {
+            Image(model.maker.plain).resizable().scaledToFit().frame(width: 20, height: 20).foregroundStyle(.white).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("לתרגם אוטומטית?").font(.system(size: 13, weight: .semibold))
                 Text(why).font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.72)).lineLimit(1).minimumScaleFactor(0.8)
