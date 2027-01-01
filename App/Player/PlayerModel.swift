@@ -113,7 +113,7 @@ final class PlayerModel: ObservableObject {
     private var shifted = Date.distantPast      // the picture went to the floating window, or came back from it
     /// The source whose words are translated, or were. Whoever translates has no better one to go to, so from then on nothing but the owner's own hand changes it.
     private var rooted: String?
-    private var stays: Bool { rooted != nil && rooted == source?.id }
+    private var anchored: Bool { rooted != nil && rooted == source?.id }
     private var returns = 0                     // how many times in a row it was opened again
     private var second: [String: Date] = [:]    // sources that got another chance after they had played well
     private var measured = 0
@@ -773,8 +773,8 @@ final class PlayerModel: ObservableObject {
     private func thin(_ s: Source, _ speed: Double, _ dead: Bool) {
         net = .weak
         let at = clock.time
-        if stays {
-            if dead { return again(s, at) }
+        if anchored {
+            if dead { return rejoin(s, at) }
             engine?.patient(30)
             return watchOver(120)
         }
@@ -811,7 +811,7 @@ final class PlayerModel: ObservableObject {
 
     /// The network is fine, and still this source stops: its own server is slow.
     private func slowSource(_ s: Source) {
-        if stays { engine?.patient(30); return say("המקור איטי. אוסף קדימה, ונשאר איתו בגלל התרגום") }
+        if anchored { engine?.patient(30); return say("המקור איטי. אוסף קדימה, ונשאר איתו בגלל התרגום") }
         guard Date() > calm else { engine?.patient(20); return }
         calm = Date().addingTimeInterval(600)
         let speed = clock.speed
@@ -926,7 +926,7 @@ final class PlayerModel: ObservableObject {
         guard let s = source else { return }
         guardian?.cancel()
         let at = clock.time
-        if stays, !s.isApple || apart.contains(s.id) { return again(s, at) }
+        if anchored, !s.isApple || apart.contains(s.id) { return rejoin(s, at) }
         if s.isApple && !apart.contains(s.id) {         // mpv may know what Apple's doesn't
             apart.insert(s.id)
             return play(s, from: at)
@@ -940,7 +940,7 @@ final class PlayerModel: ObservableObject {
     }
 
     /// The translated one doesn't answer: the same one again from the same place, each time a little later, and never another.
-    private func again(_ s: Source, _ at: Double) {
+    private func rejoin(_ s: Source, _ at: Double) {
         if at - begunAt > 30 { returns = 0 }
         returns += 1
         guard returns <= 6 else {
