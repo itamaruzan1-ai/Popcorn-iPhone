@@ -36,6 +36,8 @@ struct Cue: Equatable {
     let from: Double
     let to: Double
     let text: String
+    /// It asks to stand at the head of the picture, since something else is written at its foot.
+    var top = false
 }
 
 /// Reads SRT, VTT and ASS. Hebrew files from before Unicode are recognised too.
@@ -105,7 +107,7 @@ enum SubtitleFile {
     private static func plain(_ c: Cue) -> Cue {
         let noise = #"(?i)opensubtitles|\bWEBVTT\b|\.(srt|vtt|ass|sub|mkv|mp4)\b|https?://|www\.|\b[a-z0-9-]+\.(com|org|net|co\.il|tv|info)\b|^\s*(=>|>>)|(1080|2160|720)p.*(web|blu|x26|h\.?26)|\bsubtitles? by\b|synced? (and|&) correct"#
         let lines = c.text.split(separator: "\n").filter { $0.range(of: noise, options: .regularExpression) == nil }
-        return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"))
+        return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"), top: c.top)
     }
 
     /// "01:02:03,450", "02:03.450", "1:02:03.45"
@@ -141,7 +143,7 @@ enum SubtitleFile {
         let turned = before >= 2 && before > after, dashTurned = turned && dashAfter > dashBefore
         return cues.map { c in
             let lines = c.text.split(separator: "\n").map { straight(String($0), turned: turned, dashTurned: dashTurned) }
-            return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"))
+            return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"), top: c.top)
         }
     }
 
@@ -183,10 +185,19 @@ enum SubtitleFile {
     }
     static func rightToLeft(_ s: String) -> Bool { s.range(of: "[\\p{Hebrew}\\p{Arabic}]", options: .regularExpression) != nil }
 
+    static let up = "\u{E008}"
+    /// "{\an8}" in SRT, "line:10%" in VTT.
+    static func high(_ text: String, _ more: String = "") -> Bool {
+        if text.range(of: #"\{[^}]*\\(an[789]|a([567]|1[01])(?!\d))[^}]*\}"#, options: .regularExpression) != nil { return true }
+        guard let r = more.range(of: #"\bline:-?[\d.]+%?"#, options: .regularExpression) else { return false }
+        let w = more[r].dropFirst(5), n = Double(w.filter { $0 != "%" }) ?? 100
+        return w.hasSuffix("%") ? n < 45 : (0...6).contains(n)
+    }
+
     private static func srt(_ s: String) -> [Cue] {
-        var out: [Cue] = [], now: (Double, Double)?, lines: [String] = []
+        var out: [Cue] = [], now: (Double, Double)?, lines: [String] = [], more = ""
         func close() {
-            if let n = now { out.append(Cue(from: n.0, to: n.1, text: clean(lines.joined(separator: "\n")))) }
+            if let n = now { out.append(Cue(from: n.0, to: n.1, text: clean(lines.joined(separator: "\n")), top: high(lines.joined(separator: "\n"), more))) }
             now = nil
             lines = []
         }
@@ -197,7 +208,7 @@ enum SubtitleFile {
                 if let last = lines.last, !last.isEmpty, apart || Int(last.trimmingCharacters(in: .whitespaces)) != nil { lines.removeLast() }
                 close()
                 let end = line[arrow.upperBound...].drop { $0 == " " }.prefix { $0 != " " }
-                if let a = time(line[..<arrow.lowerBound]), let b = time(end) { now = (a, b) }
+                if let a = time(line[..<arrow.lowerBound]), let b = time(end) { now = (a, b); more = String(line[arrow.upperBound...]) }
             } else if now != nil {
                 lines.append(String(line))
             }
@@ -219,7 +230,15 @@ enum SubtitleFile {
 
     private static func ass(_ s: String) -> [Cue] {
         var order = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"], events = false, out: [Cue] = []
+        // The place may be written in the style, in the line itself, or as a point on the picture.
+        var tall = 288.0, shape: [String] = [], above = Set<String>()
         for line in s.split(separator: "\n") {
+            if line.hasPrefix("PlayResY:") { tall = Double(line.dropFirst(9).trimmingCharacters(in: .whitespaces)) ?? tall }
+            if !events, line.hasPrefix("Format:") { shape = line.dropFirst(7).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() } }
+            if !events, line.hasPrefix("Style:"), let n = shape.firstIndex(of: "name"), let a = shape.firstIndex(of: "alignment") {
+                let p = line.dropFirst(6).split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+                if p.count > max(n, a), ["7", "8", "9"].contains(p[a]) { above.insert(p[n]) }
+            }
             if line.hasPrefix("[") { events = line.hasPrefix("[Events]"); continue }
             guard events else { continue }
             if line.hasPrefix("Format:") {
@@ -229,17 +248,22 @@ enum SubtitleFile {
                 guard p.count == order.count, let from = time(p[a]), let to = time(p[b]), let text = p.last else { continue }
                 // Drawings are not words.
                 if text.range(of: #"\\p[1-9]"#, options: .regularExpression) != nil { continue }
-                out.append(Cue(from: from, to: to, text: clean(text.replacingOccurrences(of: "\\N", with: "\n").replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\h", with: " "))))
+                let said = String(text)
+                var top = false
+                if let r = said.range(of: #"\\(pos|move)\(\s*[-\d.]+\s*,\s*[-\d.]+"#, options: .regularExpression), let y = said[r].split(separator: ",").last.flatMap({ Double($0.trimmingCharacters(in: .whitespaces)) }) { top = y < tall * 0.4 }
+                else if said.range(of: #"\\an\d"#, options: .regularExpression) != nil { top = high(said) }
+                else if let i = order.firstIndex(of: "style") { top = above.contains(p[i].trimmingCharacters(in: .whitespaces)) }
+                out.append(Cue(from: from, to: to, text: clean(text.replacingOccurrences(of: "\\N", with: "\n").replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\h", with: " ")), top: top))
             }
         }
         return out
     }
 
     /// What is said at this moment. Several can be on together.
-    static func at(_ t: Double, in cues: [Cue]) -> String {
+    static func at(_ t: Double, in cues: [Cue], top: Bool = false) -> String {
         var low = 0, high = cues.count
         while low < high { let m = (low + high) / 2; if cues[m].from <= t { low = m + 1 } else { high = m } }
-        return cues[max(0, low - 6)..<low].filter { $0.to > t }.map(\.text).joined(separator: "\n")
+        return cues[max(0, low - 6)..<low].filter { $0.to > t && $0.top == top }.map(\.text).joined(separator: "\n")
     }
 }
 

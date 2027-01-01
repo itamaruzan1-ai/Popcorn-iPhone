@@ -901,6 +901,7 @@ private struct Words: View {
             Spacer()
             SubtitleText(text: clock.words.isEmpty && sample ? "ככה ייראו הכתוביות" : clock.words, style: style, screen: screen, tight: tight)
         }
+        .overlay(alignment: .top) { SubtitleText(text: clock.above, style: style, screen: screen, tight: tight).padding(.top, screen.height > screen.width * 1.3 ? max(0, (screen.height - screen.width * 9 / 16) / 2 + 6) : screen.height * 0.05) }
         .frame(maxWidth: .infinity)
         .padding(.bottom, over ? (screen.height - screen.width * 9 / 16) / 2 + 10 : max(base, strip ? Pad.size(252) : lifted ? (screen.width > screen.height ? 128 : 220) : 0))
         .animation(.spring(response: 0.42, dampingFraction: 0.9), value: lifted)

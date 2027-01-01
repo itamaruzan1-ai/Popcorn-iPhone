@@ -351,8 +351,13 @@ private final class MPVCore: @unchecked Sendable {
         written = now
         painted = pictures
         mpv_set_property_string(m, "sub-visibility", now ? "no" : "yes")
-        tell(.said(now ? text(m, "sub-text") ?? "" : ""))
+        tell(.said(now ? said(m) : ""))
         scale(m)
+    }
+    /// The words, and a sign before them when they ask to stand at the head of the picture.
+    private func said(_ m: OpaquePointer) -> String {
+        let s = text(m, "sub-text") ?? ""
+        return !s.isEmpty && SubtitleFile.high(text(m, "sub-text/ass") ?? "") ? SubtitleFile.up + s : s
     }
     private var written = false, painted = false, size = 1.0, narrow = 1.0
     private func scale(_ m: OpaquePointer) { mpv_set_property_string(m, "sub-scale", String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), size * (painted || apart ? 1 : narrow))) }
@@ -377,7 +382,7 @@ private final class MPVCore: @unchecked Sendable {
             if flag == true, name == "paused-for-cache" { tell(.slow(Double(text(m, "cache-speed") ?? "") ?? 0)) }
         case "eof-reached": if flag == true { tell(.ended) }
         case "track-list": if loaded { tell(.tracks(tracks(m))); chosen(m) }
-        case "sub-text": if written { tell(.said(text(m, "sub-text") ?? "")) }
+        case "sub-text": if written { tell(.said(said(m))) }
         default: break
         }
     }

@@ -37,6 +37,7 @@ final class PlayerClock: ObservableObject {
     @Published var speed = 0.0                  // bytes a second
     @Published var filled = 0                   // percent, while it waits
     @Published var words = ""
+    @Published var above = ""                   // what asks to stand at the head of the picture
 }
 
 /// One sitting: finds the sources, starts the best one, goes to another when it fails, and remembers where it stopped.
@@ -219,6 +220,7 @@ final class PlayerModel: ObservableObject {
         synced = false
         delay = 0
         clock.words = ""
+        clock.above = ""
         if let given { play(given, from: from, chosen: true) }          // it plays at once, and the rest is looked for meanwhile
         if NetState.shared.mobile { Task { _ = await NetState.shared.measure(match.poster) } }      // so that the first choice already fits
         work = Task {
@@ -1045,7 +1047,8 @@ final class PlayerModel: ObservableObject {
             if new { choose(); listen() }
             hearOriginal()
         case .said(let s):
-            inside = SubtitleFile.spoken(s)
+            insideTop = s.hasPrefix(SubtitleFile.up)
+            inside = SubtitleFile.spoken(insideTop ? String(s.dropFirst()) : s)
             if picked == nil { tellInside() }
         case .line(let t): heardLine(t)
         case .floating(let on): floating = on; settle()
@@ -1055,10 +1058,12 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    private var inside = ""
+    private var inside = "", insideTop = false
     private func tellInside() {
-        guard clock.words != inside else { return }
-        clock.words = inside
+        let low = insideTop ? "" : inside, high = insideTop ? inside : ""
+        guard clock.words != low || clock.above != high else { return }
+        clock.words = low
+        clock.above = high
         (engine as? MPVEngine)?.words(inside)
     }
 
@@ -1086,7 +1091,8 @@ final class PlayerModel: ObservableObject {
         let soon = left <= 10.5 && !stays ? max(1, Int(left.rounded())) : nil
         if soon != upNext { upNext = soon }
         if picked != nil {
-            let now = SubtitleFile.at(t - delay, in: cues)
+            let now = SubtitleFile.at(t - delay, in: cues), high = SubtitleFile.at(t - delay, in: cues, top: true)
+            if high != clock.above { clock.above = high }
             if now != clock.words {
                 clock.words = now
                 (engine as? MPVEngine)?.words(now)
@@ -1154,6 +1160,7 @@ final class PlayerModel: ObservableObject {
         goalSet = Date()
         clock.time = to
         clock.words = ""
+        clock.above = ""
         engine?.seek(to)
         tellPhone()
     }
@@ -1560,7 +1567,7 @@ final class PlayerModel: ObservableObject {
             // What this one did before, in this film or another day.
             if parts[m] == nil, let t = Gemini.kept(base.cues, m.rawValue) {
                 var part = Part(done: base.cues, ready: [])
-                for (i, w) in t.enumerated() { if let w { part.done[i] = Cue(from: base.cues[i].from, to: base.cues[i].to, text: w); part.ready.insert(i) } }
+                for (i, w) in t.enumerated() { if let w { part.done[i] = Cue(from: base.cues[i].from, to: base.cues[i].to, text: w, top: base.cues[i].top); part.ready.insert(i) } }
                 parts[m] = part
             }
             if let part = parts[m], part.ready.count == base.cues.count { makings[m] = .ready; return show(m) }
@@ -1646,7 +1653,7 @@ final class PlayerModel: ObservableObject {
     }
     private func words(_ done: [Cue]) {
         plainCues = done
-        if cues.count == done.count { cues = cues.enumerated().map { i, c in Cue(from: c.from, to: c.to, text: done[placed?[i] ?? i].text) } } else { cues = done; if Prefs.sync { fit() } }
+        if cues.count == done.count { cues = cues.enumerated().map { i, c in Cue(from: c.from, to: c.to, text: done[placed?[i] ?? i].text, top: c.top) } } else { cues = done; if Prefs.sync { fit() } }
     }
     /// From what is said now to the end, and the beginning last.
     private func order(_ all: [Cue], without ready: Set<Int>) -> [Int] {
@@ -1665,7 +1672,7 @@ final class PlayerModel: ObservableObject {
         let about = await Gemini.about(match, episode), order = order(all, without: part.ready)
         let said = all.map { $0.text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression) }
         var at = 0, missing: [Int] = []
-        func put(_ i: Int, _ t: String) { part.done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)); part.ready.insert(i) }
+        func put(_ i: Int, _ t: String) { part.done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t), top: all[i].top); part.ready.insert(i) }
         func ask(_ ids: [Int], quick: Bool) async throws -> [Int: String] {
             let from = ids.first ?? 0, before = (max(0, from - 8)..<from).filter { part.ready.contains($0) }.map { (said[$0], part.done[$0].text.replacingOccurrences(of: "\n", with: " ")) }
             return try await Gemini.shared.translate(ids.map { ($0, said[$0]) }, about: about, before: before, quick: quick) { [weak self] in self?.say("Gemini עמוס, ממשיך עם מודל אחר") }
@@ -1725,7 +1732,7 @@ final class PlayerModel: ObservableObject {
             }
             for a in answers {
                 guard let i = a.clientIdentifier.flatMap({ Int($0) }), all.indices.contains(i) else { continue }
-                part.done[i] = Cue(from: all[i].from, to: all[i].to, text: Self.lines(a.targetText))
+                part.done[i] = Cue(from: all[i].from, to: all[i].to, text: Self.lines(a.targetText), top: all[i].top)
                 part.ready.insert(i)
             }
             count += ids.count
@@ -1761,6 +1768,7 @@ final class PlayerModel: ObservableObject {
         fitter?.cancel()
         fitting = .idle
         clock.words = ""
+        clock.above = ""
         lines = []
         (engine as? MPVEngine)?.words("")
         (engine as? AppleEngine)?.alone(s == nil)

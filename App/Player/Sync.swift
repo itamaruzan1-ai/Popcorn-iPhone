@@ -51,7 +51,7 @@ extension Sync {
     }
 
     private static func fit(_ cues: [Cue], _ starts: [Double], _ speed: Double) -> Fit? {
-        let run = speed == 1 ? cues : cues.map { Cue(from: $0.from * speed, to: $0.to * speed, text: $0.text) }
+        let run = speed == 1 ? cues : cues.map { Cue(from: $0.from * speed, to: $0.to * speed, text: $0.text, top: $0.top) }
         var places: [(at: Double, by: Double)] = [], asked = 0
         for a in stride(from: 0, to: max(1, starts.count - 12), by: 12) {
             let part = Array(starts[a..<min(starts.count, a + 24)])
@@ -72,7 +72,7 @@ extension Sync {
             let a = sure[r - 1], b = sure[r], p = (t - a.at + a.by) / max(0.01, b.at - b.by - a.at + a.by)
             return abs(a.by - b.by) < 0.5 ? a.by + (b.by - a.by) * min(1, max(0, p)) : p < 0.5 ? a.by : b.by
         }
-        let placed = run.enumerated().map { i, c -> (i: Int, c: Cue) in let d = by(c.from); return (i, Cue(from: max(0, c.from + d), to: max(0.1, c.to + d), text: c.text)) }
+        let placed = run.enumerated().map { i, c -> (i: Int, c: Cue) in let d = by(c.from); return (i, Cue(from: max(0, c.from + d), to: max(0.1, c.to + d), text: c.text, top: c.top)) }
             .sorted { ($0.c.from, $0.i) < ($1.c.from, $1.i) }
         let out = placed.map(\.c)
         var i = 0, hit = 0
