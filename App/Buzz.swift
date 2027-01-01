@@ -133,27 +133,29 @@ final class Buzz {
         } catch { self.engine = nil }
     }
 
-    /// A tap alone is over before the hand noticed it. Under each one that means something lies a short round push, and together they have weight.
+    /// How it feels: a clean knock, or a round push. Only the hand can tell which is better, so it can be chosen.
+    enum Feel: String, CaseIterable, Identifiable {
+        case crisp, even, deep
+        static let key = "buzz.feel"
+        var id: String { rawValue }
+        var name: String { switch self { case .crisp: "חד"; case .even: "מאוזן"; case .deep: "עמוק" } }
+        static var now: Feel { UserDefaults.standard.string(forKey: key).flatMap(Feel.init) ?? .crisp }
+        func sharp(_ x: Double) -> Double { switch self { case .crisp: 0.5 + 0.5 * x; case .even: 0.25 + 0.7 * x; case .deep: 0.7 * x } }
+    }
+
+    /// Nothing long lies under a tap: that is what makes it dull. Only the deep one has a little of it.
     private func full(_ p: Pattern) -> [CHHapticEvent] {
-        let light: Bool
+        let all = events(p)
         switch p {
-        case .notch(let way): light = way < 0.5         // many, one after the other
-        default: light = false
+        case .pop, .landed, .notch: return all
+        default: break
         }
-        return events(p).flatMap { e -> [CHHapticEvent] in
-            guard !light, e.type == .hapticTransient else { return [e] }
+        guard Feel.now == .deep else { return all }
+        return all.flatMap { e -> [CHHapticEvent] in
+            guard e.type == .hapticTransient else { return [e] }
             func value(_ id: CHHapticEvent.ParameterID) -> Float { e.eventParameters.first { $0.parameterID == id }?.value ?? 0.5 }
-            let strong = value(.hapticIntensity), sharp = value(.hapticSharpness)
-            var long = 0.022 + 0.045 * Double(strong)
-            var fall: Float = 0.03
-            if case .pop = p { long = 0.014; fall = 0 }             // kernels stay single
-            var out = [e, CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: strong * 0.9), .init(parameterID: .hapticSharpness, value: sharp * 0.45),
-                                                                                   .init(parameterID: .releaseTime, value: fall)], relativeTime: e.relativeTime, duration: long)]
-            // Set to strong, what is strong already is struck twice, too close to be felt as two.
-            if Self.strength > 1.2, strong > 0.8 {
-                out.append(CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: strong), .init(parameterID: .hapticSharpness, value: sharp * 0.6)], relativeTime: e.relativeTime + 0.014))
-            }
-            return out
+            return [e, CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: value(.hapticIntensity) * 0.8), .init(parameterID: .hapticSharpness, value: value(.hapticSharpness))],
+                                     relativeTime: e.relativeTime, duration: 0.03)]
         }
     }
 
@@ -161,22 +163,23 @@ final class Buzz {
     private func events(_ p: Pattern) -> [CHHapticEvent] {
         let s = Self.strength
         /// The hand hardly feels the lower half, so everything is lifted into the upper one, and the order between weak and strong stays.
-        func felt(_ x: Double) -> Double { s < 0.9 ? x * 0.8 : min(1, pow(x, s > 1.2 ? 0.42 : 0.6)) }
+        func felt(_ x: Double) -> Double { s < 0.9 ? x * 0.8 : min(1, pow(x, s > 1.2 ? 0.45 : 0.65)) }
+        let feel = Feel.now
         func tap(_ at: Double, _ strong: Double, _ sharp: Double) -> CHHapticEvent {
-            CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: Float(felt(strong))), .init(parameterID: .hapticSharpness, value: Float(sharp))], relativeTime: at)
+            CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: Float(felt(strong))), .init(parameterID: .hapticSharpness, value: Float(feel.sharp(sharp)))], relativeTime: at)
         }
         func hum(_ at: Double, _ long: Double, _ strong: Double, _ sharp: Double, rise: Double = 0, fall: Double = 0) -> CHHapticEvent {
-            CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: Float(felt(strong))), .init(parameterID: .hapticSharpness, value: Float(sharp)),
+            CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: Float(felt(strong))), .init(parameterID: .hapticSharpness, value: Float(feel.sharp(sharp))),
                                                                      .init(parameterID: .attackTime, value: Float(rise)), .init(parameterID: .releaseTime, value: Float(fall))], relativeTime: at, duration: long)
         }
         switch p {
-        case .tick: return [tap(0, 0.38, 0.55)]
-        case .press: return [tap(0, 0.6, 0.5)]
-        case .firm: return [tap(0, 0.85, 0.42)]
+        case .tick: return [tap(0, 0.42, 0.7)]
+        case .press: return [tap(0, 0.65, 0.7)]
+        case .firm: return [tap(0, 0.95, 0.6)]
         case .liked: return [tap(0, 0.5, 0.3), tap(0.13, 0.95, 0.35)]              // a heartbeat
         case .saved: return [tap(0, 0.35, 0.7), tap(0.1, 0.8, 0.25)]               // put down
         case .hop(let forward): return forward ? [tap(0, 0.3, 0.5), tap(0.075, 0.75, 0.6)] : [tap(0, 0.75, 0.6), tap(0.075, 0.3, 0.5)]
-        case .hold: return [hum(0, 0.12, 0.4, 0.3, rise: 0.1), tap(0.13, 0.75, 0.6)]
+        case .hold: return [tap(0, 0.3, 0.6), tap(0.06, 0.5, 0.6), tap(0.13, 0.95, 0.65)]
         case .lock: return [tap(0, 1, 0.95), tap(0.07, 0.4, 0.3)]                   // the bolt, and it settles
         case .notch(let way): return [tap(0, 0.25 + 0.35 * Double(way), 0.4 + 0.4 * Double(way))]
         case .boil: return [hum(0, 0.3, 0.45, 0.1, rise: 0.26, fall: 0.05), tap(0.31, 0.95, 0.4)]
@@ -185,9 +188,9 @@ final class Buzz {
         case .finale(let landing):
             // It rises with the poster, and lands with it.
             return [tap(0, 0.3, 0.4), tap(0.2, 0.42, 0.45), tap(0.38, 0.54, 0.5), tap(0.54, 0.66, 0.55)] + (landing ? [tap(0.85, 0.95, 0.35), hum(0.86, 0.16, 0.35, 0.1, fall: 0.14)] : [])
-        case .hebrew: return [tap(0, 0.45, 0.45), tap(0.12, 0.6, 0.55), tap(0.26, 1, 0.6), hum(0.27, 0.22, 0.4, 0.15, fall: 0.2)]
+        case .hebrew: return [tap(0, 0.45, 0.45), tap(0.12, 0.6, 0.55), tap(0.26, 1, 0.65)]
         case .original: return [tap(0, 0.8, 0.55), tap(0.14, 0.4, 0.4)]
-        case .success: return [tap(0, 0.4, 0.45), tap(0.1, 0.62, 0.55), tap(0.22, 1, 0.5), hum(0.23, 0.18, 0.4, 0.15, fall: 0.16)]
+        case .success: return [tap(0, 0.4, 0.45), tap(0.1, 0.62, 0.55), tap(0.22, 1, 0.6)]
         // The places were measured in the sound of each film, and looked at in its picture.
         case .intro(let name):
             switch name {
@@ -227,6 +230,7 @@ enum Haptics {
 struct BuzzPage: View {
     @AppStorage("buzz") private var on = true
     @AppStorage("buzz.strength") private var strength = 1.0
+    @AppStorage(Buzz.Feel.key) private var feel = Buzz.Feel.crisp
 
     var body: some View {
         Form {
@@ -234,6 +238,8 @@ struct BuzzPage: View {
                 Toggle("רטט", isOn: $on)
                 if on {
                     Picker("עוצמה", selection: $strength) { ForEach(Buzz.strengths, id: \.0) { Text($0.1).tag($0.0) } }
+                        .pickerStyle(.segmented)
+                    Picker("תחושה", selection: $feel) { ForEach(Buzz.Feel.allCases) { Text($0.name).tag($0) } }
                         .pickerStyle(.segmented)
                 }
             } footer: { Text("עובד רק כשהרטט פעיל גם בהגדרות האייפון, תחת \"צלילים ורטט\".") }
@@ -247,6 +253,7 @@ struct BuzzPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { Buzz.shared.warm() }
         .onChange(of: strength) { _, _ in Buzz.shared.play(.success, sample: true) }
+        .onChange(of: feel) { _, _ in Buzz.shared.play(.success, sample: true) }
         .onChange(of: on) { _, now in if now { Buzz.shared.play(.success, sample: true) } }
     }
 
