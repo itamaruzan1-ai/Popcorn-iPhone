@@ -202,9 +202,7 @@ final class PlayerModel: ObservableObject {
         poor = nil
         suggests = false
         asksDone = false
-        translator?.cancel()
-        translating = nil
-        toTranslate = nil
+        clearMaking()
         lines = []
         byHand = false
         synced = false
@@ -877,7 +875,7 @@ final class PlayerModel: ObservableObject {
                 let l = tongue(old).isEmpty ? mine : tongue(old)
                 searching?.cancel()
                 own(nil)
-                if ranked(l).isEmpty { own(old) } else { find(l) { [weak self] in self?.own(old) } }
+                if old.url.scheme == Self.made { chosenWords = true; own(old) } else if ranked(l).isEmpty { own(old) } else { find(l) { [weak self] in self?.own(old) } }
             } else { choose() }
             vet()
         }
@@ -1136,8 +1134,11 @@ final class PlayerModel: ObservableObject {
         tellPhone()
     }
     func jump(_ s: Double) { seek((goal ?? clock.time) + s) }
-    func pick(_ t: Track) { if t.kind == .subtitle { searching?.cancel() }; if t.kind == .audio { soundSet = true }; engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
+    func pick(_ t: Track) { if t.kind == .subtitle { searching?.cancel(); wants = nil }; if t.kind == .audio { soundSet = true }; engine?.pick(t, kind: t.kind); mark(t.id, t.kind); if t.kind == .subtitle { chosenWords = true; own(nil) } }
     func pick(_ s: OuterSubtitle?) {
+        // By hand something else: the translation goes on quietly, and waits in the list.
+        wants = s.flatMap { n in makes.first { $0.value == n }?.key }
+        if let s, wants != nil, let c = files[s.id] { return wear(s, c) }
         searching?.cancel()
         chosenWords = true
         engine?.pick(nil, kind: .subtitle)
@@ -1249,7 +1250,7 @@ final class PlayerModel: ObservableObject {
     private func ranked(_ language: String) -> [OuterSubtitle] {
         let video = source.map { $0.filename ?? $0.title }
         var all: [(s: OuterSubtitle, worth: Double)] = []
-        for (i, s) in outer.enumerated() where broken[s.id] == nil {
+        for (i, s) in outer.enumerated() where broken[s.id] == nil && s.url.scheme != Self.made {          // the made ones have a row of their own
             let t = tongue(s)
             // Those that don't say may be Hebrew. They come last, and what is written in them decides.
             guard t == language || (t.isEmpty && language == mine) else { continue }
@@ -1411,11 +1412,12 @@ final class PlayerModel: ObservableObject {
                 if Task.isCancelled { return }
                 if vetted, stage == .on, !waiting, !hunting, fitting != .working { break }
             }
-            guard vetted, canTranslate, translating == nil, let s = source, !wanted(s), voice != "he" else { return }
+            guard vetted, canTranslate, !busy, let s = source, !wanted(s), voice != "he" else { return }
             // A whole track inside the film is the best there is.
             guard !tracks.contains(where: { $0.kind == .subtitle && tongue($0) == "he" && !$0.partial }) else { return }
             if !Gemini.shared.on {
                 guard await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported else { return }
+                appleWorks = true
             }
             let none = noHebrew, p = picked, he = p.flatMap { files[$0.id] } ?? []
             if none { if chosenWords { return } } else { guard let p, tongue(p) == "he", !he.isEmpty else { return } }
@@ -1447,172 +1449,264 @@ final class PlayerModel: ObservableObject {
     func decline() { suggests = false }
 
 
+    // MARK: the smart translation
+
+    enum Making: Equatable { case idle, preparing, working(Double), ready, failed(String) }
+    @Published private(set) var makings: [Maker: Making] = [:]
+    /// The one that is asked now. Another can be chosen in the middle of the film.
+    @Published private(set) var maker = Prefs.maker
+    @Published private(set) var appleWorks: Bool?            // nil: not known yet
     /// Set: the page asks the phone's own translator, which works on the phone itself.
     @Published private(set) var translation: TranslationSession.Configuration?
-    @Published private(set) var translating: Double?        // how much of it is done
-    private var toTranslate: (s: OuterSubtitle, cues: [Cue])?
     static let made = "popcorn-words"
-    var canTranslate: Bool {
-        mine == "he" && vetted && !outer.contains { $0.url.scheme == Self.made } && !ranked("en").isEmpty
-    }
-    func translate() {
-        guard translating == nil else { return }
-        weighing?.cancel()
-        suggests = false
-        translating = 0
-        translator?.cancel()
-        translator = Task {
-            // The one that is on the screen, or the one that fits this file best.
-            var all = ranked("en"), found: (s: OuterSubtitle, cues: [Cue])?
-            if let p = picked, let i = all.firstIndex(of: p) { all.insert(all.remove(at: i), at: 0) }
-            // Of the good ones, the one that was made for this very version of the film: a translation keeps the times of what it was made from.
-            var times: [Timeline.Reference] = []
-            if Prefs.sync, let film = source {
-                if timeline?.id != film.id { let t = await Timeline.load(film.url, headers: film.headers); if source == film { timeline = (film.id, t) } }
-                if Task.isCancelled { return }
-                times = timeline?.lines ?? []
-            }
-            for s in all.prefix(6) {
-                if let c = await read(s), tongue(s) == "en" {
-                    if found == nil { found = (s, c) }
-                    if times.isEmpty { break }
-                    let now = times
-                    if await Task.detached(operation: { Sync.fit(c, to: now) != nil }).value { found = (s, c); break }
-                }
-                if Task.isCancelled { return }
-            }
-            guard let found, !found.cues.isEmpty else {
-                translating = nil
-                return say("לא נמצאו כתוביות באנגלית לתרגם מהן")
-            }
-            if let t = Gemini.kept(found.cues) {
-                let new = made(found.s)
-                show(new, zip(found.cues, t).map { Cue(from: $0.from, to: $0.to, text: $1) }, first: true)
-                translating = nil
-                return
-            }
-            halfway = nil
-            let from = Locale.Language(identifier: "en"), to = Locale.Language(identifier: "he")
-            let apple = await LanguageAvailability().status(from: from, to: to) != .unsupported
-            if Gemini.shared.on {
-                var again = 0
-                while true {
-                    do { return try await gemini(found.s, found.cues) } catch {
-                        if Task.isCancelled { return }
-                        let why = error.localizedDescription
-                        // None of Google's models answers: the phone's own goes on from the same line.
-                        if apple { say(why + " ממשיך עם התרגום של אפל"); break }
-                        // There is no other here, so it tries again by itself.
-                        let passing = [Gemini.Trouble.net, .crowded].contains { $0 == error as? Gemini.Trouble }
-                        guard passing, again < 12 else { translating = nil; return say(why) }
-                        if again == 0 { say(why + " ממשיך לנסות לבד") }
-                        again += 1
-                        try? await Task.sleep(nanoseconds: 30_000_000_000)
-                        if Task.isCancelled { return }
-                    }
-                }
-            }
-            guard apple else {
-                translating = nil
-                return say("מוסיפים מפתח של Gemini בהגדרות ← תרגום כתוביות")
-            }
-            toTranslate = found
-            if translation == nil { translation = .init(source: from, target: to) } else { translation?.invalidate() }
-        }
-    }
+
+    private struct Part { var done: [Cue]; var ready: Set<Int>; var mixed = false }         // mixed: another one translated a part of it
+    private var base: (s: OuterSubtitle, cues: [Cue])?      // the English. One for both, so that they have the same times
+    private var makes: [Maker: OuterSubtitle] = [:]
+    private var parts: [Maker: Part] = [:]
+    private var wants: Maker?                               // is shown as soon as its first lines are here, unless something else was picked since
     private var translator: Task<Void, Never>?
-    /// What is translated already, for whoever goes on from there.
-    private var halfway: (of: String, done: [Cue], ready: Set<Int>)?
-    private func soFar(_ s: OuterSubtitle, _ all: [Cue]) -> (done: [Cue], ready: Set<Int>) {
-        guard let h = halfway, h.of == s.id, h.done.count == all.count else { return (all, []) }
-        return (h.done, h.ready)
+    private var run = 0                                     // what belongs to an earlier one has nothing to say
+
+    func making(_ m: Maker) -> Making { makings[m] ?? .idle }
+    private var busy: Bool { makings.values.contains { if case .working = $0 { return true }; return $0 == .preparing } }
+    /// Its words are on the screen, and all of them are here.
+    func wears(_ m: Maker) -> Bool { making(m) == .ready && makes[m] != nil && picked == makes[m] }
+    var canTranslate: Bool { mine == "he" && makes.isEmpty && !ranked("en").isEmpty }
+    var showsSmart: Bool { mine == "he" && (!makes.isEmpty || !ranked("en").isEmpty) }
+
+    func askApple() {
+        guard appleWorks == nil else { return }
+        Task { appleWorks = await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported }
     }
-    private func made(_ s: OuterSubtitle) -> OuterSubtitle {
-        OuterSubtitle(url: URL(string: "\(Self.made)://\(abs(s.id.hashValue))")!, language: "he", name: "תרגום אוטומטי", addon: "תרגום אוטומטי", release: s.release)
-    }
-    /// The words are shown from the first part on, and the rest takes its place as it comes.
-    private func show(_ new: OuterSubtitle, _ done: [Cue], first: Bool) {
-        files[new.id] = done
-        tongues[new.id] = "he"
-        prints[new.id] = WordsFit.print(done)
-        if first {
-            outer.insert(new, at: 0)
-            pick(new)
-        } else if picked == new {
-            // In time already: only the words change.
-            plainCues = done
-            if cues.count == done.count { cues = cues.enumerated().map { i, c in Cue(from: c.from, to: c.to, text: done[placed?[i] ?? i].text) } } else { cues = done; if Prefs.sync { fit() } }
-        }
-    }
-    /// From what is said now to the end, and the beginning last.
-    private func order(_ all: [Cue]) -> [Int] {
-        let here = all.firstIndex { $0.to > clock.time - delay - 5 } ?? 0
-        return Array(here..<all.count) + Array(0..<here)
+    private func clearMaking() {
+        run += 1
+        translator?.cancel()
+        makings = [:]; makes = [:]; parts = [:]
+        base = nil; wants = nil; toTranslate = nil
+        maker = Prefs.maker
     }
 
-    private func gemini(_ s: OuterSubtitle, _ all: [Cue]) async throws {
-        let had = soFar(s, all), new = made(s), order = order(all).filter { !had.ready.contains($0) }, about = await Gemini.about(match, episode)
+    /// A tap on the row.
+    func smart() {
+        switch making(maker) {
+        case .idle, .failed: translate()
+        case .preparing: break
+        case .working, .ready: if let n = makes[maker], picked != n { pick(n) }
+        }
+    }
+    func use(_ m: Maker) {
+        maker = m
+        if making(m) == .ready, let n = makes[m] { stopMaking(); pick(n) } else { translate() }
+    }
+    /// What was done so far stays, and goes on from there when it is asked again.
+    private func stopMaking() {
+        run += 1
+        translator?.cancel()
+        toTranslate = nil
+        for (k, v) in makings { if v == .ready { continue }; if case .failed = v { continue }; makings[k] = .idle }
+    }
+
+    func translate() {
+        let m = maker
+        switch making(m) { case .preparing, .working: wants = m; return; default: break }
+        if m == .gemini, !Gemini.shared.on, appleWorks != true {
+            guard appleWorks == nil else { return say("מוסיפים מפתח של Gemini בהגדרות ← תרגום כתוביות") }
+        }
+        stopMaking()
+        weighing?.cancel()
+        suggests = false
+        wants = m
+        makings[m] = .preparing
+        let mine = run
+        translator = Task {
+            if appleWorks == nil { appleWorks = await LanguageAvailability().status(from: .init(identifier: "en"), to: .init(identifier: "he")) != .unsupported }
+            if base == nil { base = await english() }
+            guard mine == run, !Task.isCancelled else { return }
+            guard let base, !base.cues.isEmpty else { return makings[m] = .failed("לא נמצאו כתוביות באנגלית") }
+            if m == .gemini, !Gemini.shared.on {
+                guard appleWorks == true else { makings[m] = .failed("חסר מפתח של Gemini"); return say("מוסיפים מפתח של Gemini בהגדרות ← תרגום כתוביות") }
+                return change(to: .apple, mine)
+            }
+            // What this one did before, in this film or another day.
+            if parts[m] == nil, let t = Gemini.kept(base.cues, m.rawValue) {
+                var part = Part(done: base.cues, ready: [])
+                for (i, w) in t.enumerated() { if let w { part.done[i] = Cue(from: base.cues[i].from, to: base.cues[i].to, text: w); part.ready.insert(i) } }
+                parts[m] = part
+            }
+            if let part = parts[m], part.ready.count == base.cues.count { makings[m] = .ready; return show(m) }
+            if m == .apple { return startApple() }
+            var again = 0
+            while true {
+                do { return try await gemini(mine) } catch {
+                    guard mine == run, !Task.isCancelled else { return }
+                    let why = error.localizedDescription
+                    // None of Google's models answers: the phone's own goes on from the same line.
+                    if appleWorks == true {
+                        say(why + " ממשיך עם התרגום של אפל")
+                        makings[.gemini] = .failed(why)
+                        if let g = parts[.gemini], (parts[.apple]?.ready.count ?? 0) < g.ready.count { parts[.apple] = Part(done: g.done, ready: g.ready, mixed: true) }
+                        return change(to: .apple, mine)
+                    }
+                    // There is no other here, so it tries again by itself.
+                    let passing = [Gemini.Trouble.net, .crowded].contains { $0 == error as? Gemini.Trouble }
+                    guard passing, again < 12 else { makings[m] = .failed(why); return say(why) }
+                    if again == 0 { say(why + " ממשיך לנסות לבד") }
+                    again += 1
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    guard mine == run, !Task.isCancelled else { return }
+                }
+            }
+        }
+    }
+    private func change(to m: Maker, _ mine: Int) {
+        guard mine == run else { return }
+        for (k, v) in makings where v == .preparing { makings[k] = .idle }
+        maker = m
+        translate()
+    }
+
+    /// The one that is on the screen, or the one that fits this file best; and of the good ones the one that was made for this very version of
+    /// the film: a translation keeps the times of what it was made from.
+    private func english() async -> (s: OuterSubtitle, cues: [Cue])? {
+        var all = ranked("en"), found: (s: OuterSubtitle, cues: [Cue])?
+        if let p = picked, let i = all.firstIndex(of: p) { all.insert(all.remove(at: i), at: 0) }
+        var times: [Timeline.Reference] = []
+        if Prefs.sync, let film = source {
+            if timeline?.id != film.id { let t = await Timeline.load(film.url, headers: film.headers); if source == film { timeline = (film.id, t) } }
+            if Task.isCancelled { return nil }
+            times = timeline?.lines ?? []
+        }
+        for s in all.prefix(6) {
+            if let c = await read(s), tongue(s) == "en" {
+                if found == nil { found = (s, c) }
+                if times.isEmpty { break }
+                let now = times
+                if await Task.detached(operation: { Sync.fit(c, to: now) != nil }).value { found = (s, c); break }
+            }
+            if Task.isCancelled { return nil }
+        }
+        return found
+    }
+
+    /// The words are shown from the first lines on, and the rest takes its place as it comes. Until then what was there before stays.
+    private func show(_ m: Maker) {
+        guard let base, let part = parts[m] else { return }
+        let new = makes[m] ?? OuterSubtitle(url: URL(string: "\(Self.made)://\(m.rawValue)")!, language: "he", name: "תרגום חכם", addon: m.name, release: base.s.release)
+        makes[m] = new
+        files[new.id] = part.done
+        tongues[new.id] = "he"
+        if !outer.contains(new) { outer.insert(new, at: 0) }
+        if picked == new { words(part.done) } else if wants == m { wear(new, part.done) }
+    }
+    /// From one translation to the other nothing moves: the same lines at the same times, in other words.
+    private func wear(_ s: OuterSubtitle, _ done: [Cue]) {
+        if let p = picked, p.url.scheme == Self.made, cues.count == done.count, plainCues.count == done.count {
+            picked = s
+            words(done)
+            return tellInside()
+        }
+        searching?.cancel()
+        chosenWords = true
+        engine?.pick(nil, kind: .subtitle)
+        mark(nil, .subtitle)
+        own(s)
+    }
+    private func words(_ done: [Cue]) {
+        plainCues = done
+        if cues.count == done.count { cues = cues.enumerated().map { i, c in Cue(from: c.from, to: c.to, text: done[placed?[i] ?? i].text) } } else { cues = done; if Prefs.sync { fit() } }
+    }
+    /// From what is said now to the end, and the beginning last.
+    private func order(_ all: [Cue], without ready: Set<Int>) -> [Int] {
+        let here = all.firstIndex { $0.to > clock.time - delay - 5 } ?? 0
+        return (Array(here..<all.count) + Array(0..<here)).filter { !ready.contains($0) }
+    }
+    private func save(_ m: Maker) {
+        guard let base, let part = parts[m], !part.mixed else { return }
+        Gemini.keep(base.cues, part.done.indices.map { part.ready.contains($0) ? part.done[$0].text : nil }, m.rawValue)
+    }
+
+    private func gemini(_ mine: Int) async throws {
+        guard let (s, all) = base else { return }
+        _ = s
+        var part = parts[.gemini] ?? Part(done: all, ready: [])
+        let about = await Gemini.about(match, episode), order = order(all, without: part.ready)
         let said = all.map { $0.text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression) }
-        var done = had.done, ready = had.ready, at = 0, missing: [Int] = []
-        func part(_ ids: [Int], quick: Bool) async throws -> [Int: String] {
-            let from = ids.first ?? 0, before = (max(0, from - 8)..<from).filter { done[$0].text != all[$0].text }.map { (said[$0], done[$0].text.replacingOccurrences(of: "\n", with: " ")) }
+        var at = 0, missing: [Int] = []
+        func put(_ i: Int, _ t: String) { part.done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)); part.ready.insert(i) }
+        func ask(_ ids: [Int], quick: Bool) async throws -> [Int: String] {
+            let from = ids.first ?? 0, before = (max(0, from - 8)..<from).filter { part.ready.contains($0) }.map { (said[$0], part.done[$0].text.replacingOccurrences(of: "\n", with: " ")) }
             return try await Gemini.shared.translate(ids.map { ($0, said[$0]) }, about: about, before: before, quick: quick) { [weak self] in self?.say("Gemini עמוס, ממשיך עם מודל אחר") }
         }
         while at < order.count {
             // A small part first, so that Hebrew is on the screen in seconds.
             let ids = Array(order[at..<min(at + (at == 0 ? 40 : 150), order.count)])
             var got: [Int: String] = [:]
-            do { got = try await part(ids, quick: at == 0) } catch Gemini.Trouble.strange {
+            do { got = try await ask(ids, quick: at == 0) } catch Gemini.Trouble.strange {
                 // Too much at once, or something in it was refused: in halves, and what fails again stays in English.
-                for half in [Array(ids.prefix(ids.count / 2)), Array(ids.suffix(ids.count - ids.count / 2))] {
-                    do { got.merge(try await part(half, quick: false)) { a, _ in a } } catch Gemini.Trouble.strange {}
+                for half in [Array(ids.prefix(ids.count / 2)), Array(ids.suffix(ids.count - ids.count / 2))] where !half.isEmpty {
+                    do { got.merge(try await ask(half, quick: false)) { a, _ in a } } catch Gemini.Trouble.strange {}
                 }
             }
-            try Task.checkCancellation()
-            for i in ids {
-                if let t = got[i] { done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)); ready.insert(i) } else { missing.append(i) }
-            }
-            halfway = (s.id, done, ready)
-            show(new, done, first: at == 0 && had.ready.isEmpty)
+            guard mine == run, !Task.isCancelled else { return }
+            for i in ids { if let t = got[i] { put(i, t) } else { missing.append(i) } }
+            parts[.gemini] = part
             at += ids.count
-            translating = Double(had.ready.count + at) / Double(all.count)
+            makings[.gemini] = .working(Double(all.count - order.count + at) / Double(all.count))
+            show(.gemini)
+            save(.gemini)
         }
-        if !missing.isEmpty, missing.count < 200, let got = try? await part(missing.sorted(), quick: true) {
-            for (i, t) in got where all.indices.contains(i) { done[i] = Cue(from: all[i].from, to: all[i].to, text: t.contains("\n") ? t : Self.lines(t)); missing.removeAll { $0 == i } }
-            try Task.checkCancellation()
-            show(new, done, first: false)
+        if !missing.isEmpty, missing.count < 200, let got = try? await ask(missing.sorted(), quick: true) {
+            for (i, t) in got where all.indices.contains(i) { put(i, t); missing.removeAll { $0 == i } }
         }
-        translating = nil
-        halfway = nil
-        if missing.count * 50 < all.count { Gemini.keep(all, done.map(\.text)) }
+        guard mine == run, !Task.isCancelled else { return }
+        if missing.count * 50 < all.count { part.ready.formUnion(missing) }          // a line or two that it wouldn't translate
+        parts[.gemini] = part
+        makings[.gemini] = .ready
+        show(.gemini)
+        save(.gemini)
     }
 
+    private var toTranslate: Int?
+    private func startApple() {
+        toTranslate = run
+        if translation == nil { translation = .init(source: .init(identifier: "en"), target: .init(identifier: "he")) } else { translation?.invalidate() }
+    }
     func translate(with session: TranslationSession) async {
-        guard let (s, all) = toTranslate, !all.isEmpty else { return }
+        guard let mine = toTranslate, mine == run, let all = base?.cues else { return }
         toTranslate = nil
-        let had = soFar(s, all), new = made(s), order = order(all).filter { !had.ready.contains($0) }
-        var done = had.done, count = had.ready.count
+        var part = parts[.apple] ?? Part(done: all, ready: [])
+        let order = order(all, without: part.ready)
+        var count = part.ready.count
+        if count > 0 { makings[.apple] = .working(Double(count) / Double(all.count)); parts[.apple] = part; show(.apple) }
         for start in stride(from: 0, to: order.count, by: 40) {
-            let part = order[start..<min(start + 40, order.count)]
-            let asked = part.map { i in
+            let ids = order[start..<min(start + 40, order.count)]
+            let asked = ids.map { i in
                 TranslationSession.Request(sourceText: all[i].text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).replacingOccurrences(of: "\n", with: " "), clientIdentifier: "\(i)")
             }
             var answers: [TranslationSession.Response]?
             do { answers = try await session.translations(from: asked) } catch {}
+            guard mine == run else { return }
             guard let answers, !Task.isCancelled else {
-                translating = nil
-                return say(start > 0 ? "התרגום נעצר באמצע" : "התרגום לא התחיל. צריך לאשר הורדה של השפות.")
+                makings[.apple] = .failed(start > 0 ? "נעצר באמצע" : "צריך לאשר הורדה של השפות")
+                return
             }
             for a in answers {
                 guard let i = a.clientIdentifier.flatMap({ Int($0) }), all.indices.contains(i) else { continue }
-                done[i] = Cue(from: all[i].from, to: all[i].to, text: Self.lines(a.targetText))
+                part.done[i] = Cue(from: all[i].from, to: all[i].to, text: Self.lines(a.targetText))
+                part.ready.insert(i)
             }
-            count += part.count
-            translating = Double(count) / Double(all.count)
-            show(new, done, first: start == 0 && had.ready.isEmpty)
+            count += ids.count
+            parts[.apple] = part
+            makings[.apple] = .working(Double(count) / Double(all.count))
+            show(.apple)
+            if start % 400 == 0 { save(.apple) }
         }
-        translating = nil
-        halfway = nil
+        part.ready = Set(all.indices)
+        parts[.apple] = part
+        makings[.apple] = .ready
+        show(.apple)
+        save(.apple)
     }
     /// Two even lines, as in every film.
     private static func lines(_ s: String) -> String {

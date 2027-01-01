@@ -1403,6 +1403,7 @@ private struct WordsMenu: View {
     enum Page { case main, timing, lines, look }
     @ObservedObject var model: PlayerModel
     @State private var page = Page.main
+    @State private var makers = false            // the small card with who translates
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1421,12 +1422,24 @@ private struct WordsMenu: View {
             }
         }
         .padding(.top, 10).padding(.bottom, 8)
+        .frame(minHeight: makers ? 250 : nil, alignment: .top)
+        .opacity(makers ? 0.35 : 1)
+        .allowsHitTesting(!makers)
+        .overlay {
+            if makers {
+                ZStack {
+                    Color.black.opacity(0.001).onTapGesture { shut() }.accessibilityHidden(true)
+                    MakerMenu(model: model, close: shut).padding(.horizontal, 14).transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
+                }
+            }
+        }
         .glassCard(26)
         .animation(.easeOut(duration: 0.18), value: page)
         .onChange(of: page) { _, p in model.styling = p == .look }
         .onDisappear { model.styling = false }
     }
     private func open(_ p: Page) { page = p }
+    private func shut() { withAnimation(.easeOut(duration: 0.18)) { makers = false } }
 
     private var head: some View {
         HStack(spacing: 7) {
@@ -1448,16 +1461,12 @@ private struct WordsMenu: View {
     private func about(_ t: Track) -> String {
         "מובנות בסרט" + (t.partial ? " · קטעים בלבד" : t.name.range(of: "sdh|hearing", options: [.regularExpression, .caseInsensitive]) != nil ? " · לכבדי שמיעה" : "")
     }
-    /// Always there, also beside good Hebrew; first in the list when the Hebrew is poor.
-    private var translateRow: some View {
-        MenuRow(name: "תרגום אוטומטי", more: model.translating.map { "מתרגם… \(Int($0 * 100))%" } ?? model.poor ?? (Gemini.shared.on ? "עם Gemini, מתוך האנגלית" : "מתוך האנגלית"), on: false,
-                tag: model.poor != nil && model.translating == nil ? "מומלץ" : nil) { model.translate() }
-    }
     @ViewBuilder private var main: some View {
         let all = model.offered, on = model.picked != nil || model.tracks.contains { $0.kind == .subtitle && $0.on }
         let before = all.inside.count, count = before + all.outer.count, name = Language.name(all.language), whole = all.inside.contains { !$0.partial }
         MenuRow(name: "ללא כתוביות", on: !on) { model.pick(nil as OuterSubtitle?) }
-        if model.canTranslate, model.poor != nil { translateRow }
+        // Right after "none", always, and not one of the numbered ones.
+        if model.showsSmart { SmartRow(model: model) { withAnimation(.spring(response: 0.3, dampingFraction: 0.78)) { makers = true } } }
         ForEach(Array(all.inside.enumerated()), id: \.element.id) { i, t in
             MenuRow(name: count == 1 ? name : "\(name) \(i + 1)", more: about(t), on: t.on && model.picked == nil, tag: i == 0 && whole ? "מומלץ" : nil) { model.pick(t) }
         }
@@ -1465,7 +1474,6 @@ private struct WordsMenu: View {
             MenuRow(name: count == 1 ? name : "\(name) \(before + i + 1)", more: [s.addon, WordsFit.made(s.release ?? s.name)].compactMap { $0 }.joined(separator: " · "),
                     on: model.picked == s, tag: s.id == model.advised && !whole ? "מומלץ" : nil) { model.pick(s) }
         }
-        if model.canTranslate, model.poor == nil { translateRow }
         if !model.vetted, count < 12 {
             HStack(spacing: 9) {
                 ProgressView().controlSize(.small).tint(.white)

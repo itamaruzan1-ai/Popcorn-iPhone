@@ -180,18 +180,21 @@ final class Gemini: ObservableObject {
     // MARK: kept
 
     private static let folder = URL.applicationSupportDirectory.appending(path: "translated", directoryHint: .isDirectory)
-    private static func file(_ cues: [Cue]) -> URL {
+    private static func file(_ cues: [Cue], _ maker: String) -> URL {
         let all = cues.map { "\(Int($0.from * 10)) \($0.text)" }.joined(separator: "\n")
-        return folder.appending(path: SHA256.hash(data: Data(all.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() + ".json")
+        return folder.appending(path: SHA256.hash(data: Data(all.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() + (maker == "gemini" ? "" : "-" + maker) + ".json")
     }
-    /// The very same file of words was translated before.
-    static func kept(_ cues: [Cue]) -> [String]? {
-        guard let d = try? Data(contentsOf: file(cues)), let t = try? JSONDecoder().decode([String].self, from: d), t.count == cues.count else { return nil }
+    /// The very same file of words was translated before, by this one. nil inside: that line wasn't done yet.
+    static func kept(_ cues: [Cue], _ maker: String) -> [String?]? {
+        guard let d = try? Data(contentsOf: file(cues, maker)), let t = try? JSONDecoder().decode([String?].self, from: d), t.count == cues.count else { return nil }
         return t
     }
-    static func keep(_ cues: [Cue], _ words: [String]) {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if let d = try? JSONEncoder().encode(words) { try? d.write(to: file(cues), options: .atomic) }
+    static func keep(_ cues: [Cue], _ words: [String?], _ maker: String) {
+        let to = file(cues, maker), folder = folder
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if let d = try? JSONEncoder().encode(words) { try? d.write(to: to, options: .atomic) }
+        }
     }
 
     private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "popcorn.gemini", kSecAttrAccount as String: "key"]
@@ -207,7 +210,19 @@ final class Gemini: ObservableObject {
     }
 }
 
+/// Who translates.
+enum Maker: String, CaseIterable, Identifiable {
+    case gemini, apple
+    var id: String { rawValue }
+    var name: String { self == .gemini ? "Google Gemini" : "Apple Translate" }
+    var by: String { self == .gemini ? "באמצעות Gemini" : "באמצעות Apple" }
+    var about: String { self == .gemini ? "תרגום באמצעות AI" : "תרגום של אפל, על המכשיר" }
+    var icon: String { self == .gemini ? "GeminiLogo" : "AppleTranslate" }
+}
+
 extension Prefs {
+    static let makerKey = "translateMaker"
+    static var maker: Maker { UserDefaults.standard.string(forKey: makerKey).flatMap(Maker.init) ?? .gemini }
     static let translateKey = "autoTranslate"
     static var translates: Bool { UserDefaults.standard.bool(forKey: translateKey) }
 }
@@ -215,6 +230,7 @@ extension Prefs {
 struct GeminiPage: View {
     @ObservedObject private var gemini = Gemini.shared
     @AppStorage(Prefs.translateKey) private var auto = false
+    @AppStorage(Prefs.makerKey) private var maker = Maker.gemini
     @State private var key = ""
     @State private var busy = false
     @State private var said: String?
@@ -243,6 +259,7 @@ struct GeminiPage: View {
                 Text("המפתח נשמר במחזיק המפתחות של המכשיר הזה, ועובר מוצפן רק לטלוויזיה שחיברת. ל-Gemini נשלחות שורות הכתוביות ופרטי הסרט. במסלול החינמי גוגל רשאית להשתמש בהם לשיפור המוצרים שלה.")
             }
             Section {
+                Picker("מנוע ברירת מחדל", selection: $maker) { ForEach(Maker.allCases) { Text($0.name).tag($0) } }
                 Toggle("לתרגם לבד כשאין עברית", isOn: $auto)
             } footer: {
                 Text("כשהכתוביות בעברית חלשות או לא מתאימות, הנגן מציע לתרגם. אפשר תמיד לתרגם מתפריט הכתוביות, גם כשיש עברית. בלי מפתח התרגום הוא של אפל, והוא דורש iOS 27.")
