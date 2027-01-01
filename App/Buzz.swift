@@ -198,8 +198,10 @@ final class Buzz {
             case "Apple-TV-Smooth", "apple": return [hum(1.15, 0.95, 0.26, 0.15, rise: 0.9), tap(2.12, 0.95, 0.4), hum(2.14, 0.8, 0.34, 0.1, fall: 0.7), tap(2.82, 0.35, 0.5), tap(3.54, 0.3, 0.5)]
             case "Hulu-Originals": return [tap(0.43, 0.95, 0.45), hum(0.45, 0.45, 0.35, 0.15, fall: 0.35), tap(0.9, 0.4, 0.8), tap(2.2, 0.55, 0.6)]
             case "hulu": return [tap(1.94, 0.55, 0.8), tap(2.42, 1, 0.45), hum(2.44, 0.6, 0.35, 0.15, fall: 0.5)]
-            case "Disney-Plus": return [hum(1.1, 0.95, 0.24, 0.3, rise: 0.9), tap(2.06, 0.7, 0.7), hum(2.1, 0.85, 0.2, 0.6), tap(3.03, 0.95, 0.35), hum(3.05, 0.6, 0.28, 0.1, fall: 0.55)]
-            case "disney": return [hum(0.1, 0.85, 0.24, 0.3, rise: 0.8), tap(0.98, 0.95, 0.4), hum(1, 0.9, 0.26, 0.3, fall: 0.7)]
+            // Nothing long and no rumble: the star lights up, sparkles go with the light along the arch, light as dust, and it lands.
+            case "Disney-Plus": return [tap(2.03, 0.6, 0.85)]
+                + [(2.2, 0.14), (2.33, 0.18), (2.45, 0.22), (2.56, 0.25), (2.66, 0.22), (2.75, 0.18), (2.83, 0.14)].map { tap($0.0, $0.1, 1) } + [tap(3.03, 0.9, 0.6)]
+            case "disney": return [(0.48, 0.14), (0.59, 0.18), (0.69, 0.22), (0.78, 0.18)].map { tap($0.0, $0.1, 1) } + [tap(0.97, 0.9, 0.6)]
             case "HBO-Original", "hbo": return [tap(0.15, 1, 0.3), hum(0.17, 0.95, 0.5, 0.1, fall: 0.8)]
             // Every star that passes, and then the mountain.
             case "Paramount-Plus", "paramount": return [tap(0.19, 0.3, 0.9), tap(0.63, 0.3, 0.9), tap(1.07, 0.35, 0.9), tap(1.77, 0.38, 0.85), tap(2.27, 0.55, 0.6), tap(2.51, 0.6, 0.6), tap(3.29, 1, 0.35), hum(3.31, 0.7, 0.36, 0.1, fall: 0.6)]
