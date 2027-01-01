@@ -64,7 +64,7 @@ struct SmartRow: View {
         }
         .frame(height: 56)
         .background { shape.fill(.black.opacity(0.35)); shape.fill(maker.colors[1].opacity(on ? 0.13 : 0.08)) }
-        .overlay { frame }
+        .overlay { edge }
         .scaleEffect(down ? 0.97 : 1)
         .animation(.spring(response: 0.28, dampingFraction: 0.7), value: down)
         .padding(.horizontal, 10).padding(.vertical, 5)
@@ -81,7 +81,7 @@ struct SmartRow: View {
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
 
     /// Quiet when it is only offered, whole when it is in use, and turning only while it is made.
-    @ViewBuilder private var frame: some View {
+    @ViewBuilder private var edge: some View {
         let colors = maker.colors + [maker.colors[0]]
         ZStack {
             if works, !still {
