@@ -48,6 +48,7 @@ private struct PlayerHost: ViewModifier {
             .task(id: phase) {
                 // What the TV did meanwhile, and what it plays now. Only while someone looks.
                 TVLink.shared.present(phase == .active)
+                Buzz.shared.present(phase == .active)
                 if phase == .active { try? await Task.sleep(nanoseconds: 1_500_000_000) }      // the others are found first
                 while phase == .active && !Task.isCancelled {
                     if center.request == nil { await TVLink.shared.sync() }

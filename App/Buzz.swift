@@ -92,10 +92,15 @@ final class Buzz {
         guard Self.possible, Self.flag("buzz"), engine == nil else { return }
         guard let e = try? CHHapticEngine() else { return }
         e.playsHapticsOnly = true           // the sound of the film is not its business
-        e.isAutoShutdownEnabled = true
+        // It stays awake as long as the app is on the screen: one that has to wake up first comes late, and what comes late feels weak.
+        e.isAutoShutdownEnabled = false
         e.resetHandler = { [weak e] in try? e?.start() }
+        e.stoppedHandler = { [weak e] _ in Task { @MainActor in if let e, Buzz.shared.engine === e { Buzz.shared.engine = nil } } }
         try? e.start()
         engine = e
+    }
+    func present(_ on: Bool) {
+        if on { warm() } else { engine?.stop(); engine = nil }
     }
 
     private var running: CHHapticPatternPlayer?
@@ -116,7 +121,7 @@ final class Buzz {
         guard let engine else { return }
         do {
             try engine.start()
-            var all = events(p)
+            var all = full(p)
             if from > 0 {
                 all = all.filter { $0.relativeTime >= from }
                 all.forEach { $0.relativeTime -= from }
@@ -128,23 +133,48 @@ final class Buzz {
         } catch { self.engine = nil }
     }
 
+    /// A tap alone is over before the hand noticed it. Under each one that means something lies a short round push, and together they have weight.
+    private func full(_ p: Pattern) -> [CHHapticEvent] {
+        let light: Bool
+        switch p {
+        case .notch(let way): light = way < 0.5         // many, one after the other
+        default: light = false
+        }
+        return events(p).flatMap { e -> [CHHapticEvent] in
+            guard !light, e.type == .hapticTransient else { return [e] }
+            func value(_ id: CHHapticEvent.ParameterID) -> Float { e.eventParameters.first { $0.parameterID == id }?.value ?? 0.5 }
+            let strong = value(.hapticIntensity), sharp = value(.hapticSharpness)
+            var long = 0.022 + 0.045 * Double(strong)
+            if case .pop = p { long = 0.02 }
+            var out = [e, CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: strong * 0.9), .init(parameterID: .hapticSharpness, value: sharp * 0.45),
+                                                                                   .init(parameterID: .releaseTime, value: 0.03)], relativeTime: e.relativeTime, duration: long)]
+            // Set to strong, what is strong already is struck twice, too close to be felt as two.
+            if Self.strength > 1.2, strong > 0.8 {
+                out.append(CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: strong), .init(parameterID: .hapticSharpness, value: sharp * 0.6)], relativeTime: e.relativeTime + 0.014))
+            }
+            return out
+        }
+    }
+
     /// Short taps, and a few sustained ones. Sharp is hard and precise, dull is soft and round.
     private func events(_ p: Pattern) -> [CHHapticEvent] {
         let s = Self.strength
+        /// The hand hardly feels the lower half, so everything is lifted into the upper one, and the order between weak and strong stays.
+        func felt(_ x: Double) -> Double { s < 0.9 ? x * 0.8 : min(1, pow(x, s > 1.2 ? 0.42 : 0.6)) }
         func tap(_ at: Double, _ strong: Double, _ sharp: Double) -> CHHapticEvent {
-            CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: Float(min(1, strong * s))), .init(parameterID: .hapticSharpness, value: Float(sharp))], relativeTime: at)
+            CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: Float(felt(strong))), .init(parameterID: .hapticSharpness, value: Float(sharp))], relativeTime: at)
         }
         func hum(_ at: Double, _ long: Double, _ strong: Double, _ sharp: Double, rise: Double = 0, fall: Double = 0) -> CHHapticEvent {
-            CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: Float(min(1, strong * s))), .init(parameterID: .hapticSharpness, value: Float(sharp)),
+            CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: Float(felt(strong))), .init(parameterID: .hapticSharpness, value: Float(sharp)),
                                                                      .init(parameterID: .attackTime, value: Float(rise)), .init(parameterID: .releaseTime, value: Float(fall))], relativeTime: at, duration: long)
         }
         switch p {
-        case .tick: return [tap(0, 0.38, 0.65)]
-        case .press: return [tap(0, 0.55, 0.75)]
-        case .firm: return [tap(0, 0.75, 0.5)]
-        case .liked: return [tap(0, 0.45, 0.3), tap(0.11, 0.75, 0.35)]              // a heartbeat
-        case .saved: return [tap(0, 0.35, 0.7), tap(0.07, 0.6, 0.25)]               // put down
-        case .hop(let forward): return forward ? [tap(0, 0.35, 0.5), tap(0.055, 0.65, 0.8)] : [tap(0, 0.65, 0.8), tap(0.055, 0.35, 0.5)]
+        case .tick: return [tap(0, 0.38, 0.55)]
+        case .press: return [tap(0, 0.6, 0.5)]
+        case .firm: return [tap(0, 0.85, 0.42)]
+        case .liked: return [tap(0, 0.5, 0.3), tap(0.13, 0.95, 0.35)]              // a heartbeat
+        case .saved: return [tap(0, 0.35, 0.7), tap(0.1, 0.8, 0.25)]               // put down
+        case .hop(let forward): return forward ? [tap(0, 0.3, 0.5), tap(0.075, 0.75, 0.6)] : [tap(0, 0.75, 0.6), tap(0.075, 0.3, 0.5)]
         case .hold: return [hum(0, 0.12, 0.4, 0.3, rise: 0.1), tap(0.13, 0.75, 0.6)]
         case .lock: return [tap(0, 1, 0.95), tap(0.07, 0.4, 0.3)]                   // the bolt, and it settles
         case .notch(let way): return [tap(0, 0.25 + 0.35 * Double(way), 0.4 + 0.4 * Double(way))]
@@ -156,7 +186,7 @@ final class Buzz {
             return [tap(0, 0.3, 0.4), tap(0.2, 0.42, 0.45), tap(0.38, 0.54, 0.5), tap(0.54, 0.66, 0.55)] + (landing ? [tap(0.85, 0.95, 0.35), hum(0.86, 0.16, 0.35, 0.1, fall: 0.14)] : [])
         case .hebrew: return [tap(0, 0.45, 0.45), tap(0.12, 0.6, 0.55), tap(0.26, 1, 0.6), hum(0.27, 0.22, 0.4, 0.15, fall: 0.2)]
         case .original: return [tap(0, 0.8, 0.55), tap(0.14, 0.4, 0.4)]
-        case .success: return [tap(0, 0.5, 0.5), tap(0.12, 0.9, 0.65)]
+        case .success: return [tap(0, 0.4, 0.45), tap(0.1, 0.62, 0.55), tap(0.22, 1, 0.5), hum(0.23, 0.18, 0.4, 0.15, fall: 0.16)]
         // The places were measured in the sound of each film, and looked at in its picture.
         case .intro(let name):
             switch name {
