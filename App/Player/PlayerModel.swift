@@ -170,6 +170,7 @@ final class PlayerModel: ObservableObject {
         patience?.cancel()
         doubting?.cancel()
         doubting = nil
+        if hand == nil, RuleBook.shared[match] == .auto, let m = Liked.mark(match), let a = AddonStore.shared.addons.first(where: { $0.on && $0.name == m.addon }) { hand = (a.id, m.dub) }
         stage = .looking
         unanswered = []
         answers = [:]
@@ -303,6 +304,24 @@ final class PlayerModel: ObservableObject {
     }
 
     /// By hand. The same add-on, and the same kind of sound, goes on in the next episodes.
+    /// From the list, by hand. If it is still on after a few minutes, it is liked.
+    func chose(_ s: Source) {
+        let other = source != s
+        take(s)
+        guard other else { return }
+        liking?.cancel()
+        liking = Task {
+            var minutes = 0.0
+            while minutes < 5 {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, source == s else { return }
+                if stage == .on, !paused, !waiting { minutes += 0.25 }
+            }
+            Liked.learn(match, s)
+        }
+    }
+    private var liking: Task<Void, Never>?
+
     func take(_ s: Source) {
         moment = s.facts.dub && source?.facts.dub != true ? .hebrew : nil
         hand = (s.from, s.facts.dub)
@@ -569,6 +588,12 @@ final class PlayerModel: ObservableObject {
                 && (!step.dub || s.facts.dub) && (dubs || !s.facts.dub) && (!sure || s.verdict == .right) && (last || (!s.facts.slow && (step.dub || !otherSound(s))))
         }
         let allowed = all.filter { $0.facts.lines <= most }, list = allowed.isEmpty ? all : allowed
+        // The very one that was chosen for this title before, and watched; in a series the same release.
+        if let m = Liked.mark(match), m.dub == step.dub || !step.dub {
+            let mine = list.filter { $0.addon == m.addon && $0.facts.dub == m.dub }
+            if let s = mine.first(where: { $0.file == m.file }) ?? mine.first(where: { $0.group != nil && $0.group == m.group && $0.facts.lines == m.lines }),
+               !(lowered || NetState.shared.mobile) || fits(s) { return s }
+        }
         if !NetState.shared.mobile, !lowered, let sure = list.map(\.verdict.rawValue).max() {
             // On Wi-Fi always the sharpest, and IMAX if there is one. What was measured before only says how large a file of that quality to take.
             let good = list.filter { $0.verdict.rawValue == sure }
@@ -598,7 +623,7 @@ final class PlayerModel: ObservableObject {
         let most = (Pad.on ? 40.0 : 28) * (s.facts.lines >= 2160 ? 1 : 0.45)
         // H.265 and AV1 say in half the size what H.264 does.
         let real = s.facts.codec == "H.264" ? r * 0.6 : r
-        return (r <= most ? real : most - (r - most)) + (s.facts.hdr != nil ? 4 : 0)
+        return (r <= most ? real : most - (r - most)) + (s.facts.hdr != nil ? 4 : 0) + Liked.bonus(s)
     }
 
     private static func finest(_ list: [Source]) -> Source? {
@@ -1805,6 +1830,7 @@ final class PlayerModel: ObservableObject {
 
     func close() {
         keep()
+        liking?.cancel()
         Task { await TVLink.shared.sync() }
         work?.cancel()
         patience?.cancel()

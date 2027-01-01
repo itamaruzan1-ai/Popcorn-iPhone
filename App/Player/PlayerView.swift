@@ -1657,7 +1657,7 @@ private struct SourcesPanel: View {
                 ForEach(shown) { s in
                     Button {
                         Haptics.click()
-                        model.take(s)
+                        model.chose(s)
                         done()
                     } label: { row(s) }
                 }

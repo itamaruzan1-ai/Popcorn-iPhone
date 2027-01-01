@@ -106,15 +106,16 @@ struct PlayKey<Label: View>: View {
     let play: () -> Void
     @ViewBuilder let label: () -> Label
 
-    @State private var began = Date.distantPast
+    @State private var opened = Date.distantPast         // when a long press brought up the list
     @State private var fill: CGFloat = 0
     @State private var popped = false
     @State private var wait: Task<Void, Never>?
 
     var body: some View {
         Button {
-            // A press that was already on its way to the list is not a tap.
-            guard Date().timeIntervalSince(began) < 0.35 else { return }
+            // The finger that is lifted after a long press is not a tap. Everything else is, also a slow one.
+            guard Date().timeIntervalSince(opened) > 1, PlayerCenter.shared.request == nil else { return }
+            wait?.cancel()
             play()
         } label: {
             label()
@@ -138,7 +139,6 @@ struct PlayKey<Label: View>: View {
             withAnimation(.easeOut(duration: 0.2)) { fill = 0; popped = false }
             return
         }
-        began = Date()
         wait = Task {
             // A plain tap shows nothing.
             try? await Task.sleep(nanoseconds: 200_000_000)
@@ -147,12 +147,16 @@ struct PlayKey<Label: View>: View {
             withAnimation(.easeInOut(duration: 0.4)) { fill = 1 }
             try? await Task.sleep(nanoseconds: 400_000_000)
             guard !Task.isCancelled else { return }
+            // From here on it opens, also when the finger leaves.
+            opened = Date()
             Buzz.shared.play(.firm)
             withAnimation(.spring(response: 0.22, dampingFraction: 0.45)) { popped = true }
-            try? await Task.sleep(nanoseconds: 160_000_000)
-            guard !Task.isCancelled else { return }
-            PlayerCenter.shared.play(match, choose: true)
-            withAnimation(.easeOut(duration: 0.3)) { fill = 0; popped = false }
+            let m = match
+            Task {
+                try? await Task.sleep(nanoseconds: 160_000_000)
+                PlayerCenter.shared.play(m, choose: true)
+                withAnimation(.easeOut(duration: 0.3)) { fill = 0; popped = false }
+            }
         }
     }
 

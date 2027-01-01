@@ -17,7 +17,7 @@ struct Backup: Codable {
     var last: [String: String]          // the last episode of each series
     var choices: Data?
 
-    private static let kept = ["watchKind", "homeLook", "shelfOrder", "shelfHidden", "filterOrder", "filterHidden", "subtitleLanguage", "subtitleStyle", "autoNext", "autoSource", "autoSync", "autoFloat", "playBehind",
+    private static let kept = ["watchKind", "homeLook", "liked.titles", "liked.traits", "shelfOrder", "shelfHidden", "filterOrder", "filterHidden", "subtitleLanguage", "subtitleStyle", "autoNext", "autoSource", "autoSync", "autoFloat", "playBehind",
                                "originalSound", "mostLines", "mostLinesMobile", "jump", "smartSources", "smartWait", "preferImax", "dubOverPicture", "autoTranslate", "sourceRules", Ahead.seriesKey, Ahead.filmsKey]
 
     @MainActor static func now() -> Backup {

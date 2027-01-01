@@ -134,6 +134,7 @@ private struct SmartPage: View {
     @AppStorage("smartSources") private var smart = true
     @AppStorage("smartWait") private var wait = 8
     @AppStorage("preferImax") private var imax = true
+    @State private var learnt = Liked.any
     @AppStorage("dubOverPicture") private var mix = true
     @AppStorage(Prefs.leadKey(israeli: true, tv: false)) private var israeliFilm = AddonKind.telegram.rawValue
     @AppStorage(Prefs.leadKey(israeli: true, tv: true)) private var israeliShow = AddonKind.telegram.rawValue
@@ -146,6 +147,11 @@ private struct SmartPage: View {
                 Toggle("תעדוף מקורות חכם", isOn: $smart)
             } footer: {
                 Text("קובע רק מה יתנגן לבד. ברשימת המקורות תמיד מופיע הכול. כשהוא כבוי, התוסף הראשון ברשימת התוספים קודם.")
+            }
+            Section {
+                Button("לשכוח מה שנלמד", role: .destructive) { Haptics.tick(); Liked.forget(); learnt = false }.disabled(!learnt)
+            } header: { Text("לומד מהבחירות שלך") } footer: {
+                Text("כשמחליפים מקור ביד וממשיכים לראות בו 5 דקות, פופקורן זוכר אותו לאותו סרט או סדרה, ונותן יתרון קטן למקורות דומים בסרטים אחרים.")
             }
             Section {
                 Toggle("דיבוב על תמונה איכותית", isOn: $mix)

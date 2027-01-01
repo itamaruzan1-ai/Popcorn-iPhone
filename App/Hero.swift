@@ -88,10 +88,11 @@ struct Hero: View {
             if let now { details(now) }
         }
         .frame(height: height)
+        // Only the foot fades into the page, under the keys and not over them.
         .mask {
             VStack(spacing: 0) {
                 Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 70)
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 26)
             }
         }
         // Pulled down it grows, and leaves no gap over it.
@@ -201,7 +202,7 @@ struct Hero: View {
         }
         .padding(.horizontal, 26)
         .padding(.top, 90)
-        .padding(.bottom, 26)
+        .padding(.bottom, 30)
         .frame(maxWidth: .infinity)
         .background {
             LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.55), location: 0.45), .init(color: .black.opacity(0.88), location: 1)],
