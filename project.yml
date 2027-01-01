@@ -52,6 +52,12 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.gabriel.popcorn
             CFBundleURLSchemes: [popcorntv]
+        LSSupportsOpeningDocumentsInPlace: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: "גופן"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.truetype-ttf-font, public.opentype-font]
         UIViewControllerBasedStatusBarAppearance: true
         NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
         NSLocalNetworkUsageDescription: "כדי להעביר סרטים בין האייפון, האייפד והטלוויזיה, ולנגן מתוספים שרצים ברשת הביתית"

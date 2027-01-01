@@ -1810,8 +1810,7 @@ struct StyleSection: View {
             .listRowSeparator(.hidden)
             Picker("גופן", selection: Binding(get: { style.letters }, set: { style.face = $0 })) { ForEach(SubtitleStyle.faces, id: \.id) { Text($0.name).tag($0.id) } }.id(turn)
             Button(OwnFont.there ? "החלפת הגופן שלי" : "גופן משלי…") { picking = true }
-                .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
-                    guard case .success(let u) = r else { return }
+                .pickFile($picking) { u in
                     do { try OwnFont.take(u); style.face = "mine"; style.weight = nil; turn += 1; Haptics.saved() } catch { wrong = (error as? OwnFont.Trouble)?.errorDescription ?? "הקובץ לא נפתח." }
                 }
                 .alert(wrong ?? "", isPresented: Binding(get: { wrong != nil }, set: { if !$0 { wrong = nil } })) { Button("הבנתי") {} }

@@ -29,7 +29,7 @@ struct PopcornApp: App {
                         await WidgetFeed.shared.update()
                     }
                 }
-                .onOpenURL { Routes.open($0) }
+                .onOpenURL { u in if u.isFileURL { SentFile.take(u) } else { Routes.open(u) } }
         }
         .backgroundTask(.appRefresh(Ahead.task)) { await Ahead.shared.behind() }
     }

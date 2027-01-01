@@ -152,8 +152,7 @@ struct BackupPage: View {
         .navigationTitle("גיבוי")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { file = Backup.export() }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { r in
-            guard let u = try? r.get() else { return }
+        .pickFile($picking) { u in
             run("שוחזר") { try Backup.read(u) }
         }
     }
