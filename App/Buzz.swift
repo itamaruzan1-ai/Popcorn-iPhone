@@ -145,9 +145,10 @@ final class Buzz {
             func value(_ id: CHHapticEvent.ParameterID) -> Float { e.eventParameters.first { $0.parameterID == id }?.value ?? 0.5 }
             let strong = value(.hapticIntensity), sharp = value(.hapticSharpness)
             var long = 0.022 + 0.045 * Double(strong)
-            if case .pop = p { long = 0.02 }
+            var fall: Float = 0.03
+            if case .pop = p { long = 0.014; fall = 0 }             // kernels stay single
             var out = [e, CHHapticEvent(eventType: .hapticContinuous, parameters: [.init(parameterID: .hapticIntensity, value: strong * 0.9), .init(parameterID: .hapticSharpness, value: sharp * 0.45),
-                                                                                   .init(parameterID: .releaseTime, value: 0.03)], relativeTime: e.relativeTime, duration: long)]
+                                                                                   .init(parameterID: .releaseTime, value: fall)], relativeTime: e.relativeTime, duration: long)]
             // Set to strong, what is strong already is struck twice, too close to be felt as two.
             if Self.strength > 1.2, strong > 0.8 {
                 out.append(CHHapticEvent(eventType: .hapticTransient, parameters: [.init(parameterID: .hapticIntensity, value: strong), .init(parameterID: .hapticSharpness, value: sharp * 0.6)], relativeTime: e.relativeTime + 0.014))
