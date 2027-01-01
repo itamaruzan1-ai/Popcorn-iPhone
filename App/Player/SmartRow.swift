@@ -69,7 +69,7 @@ struct SmartRow: View {
             .accessibilityLabel("החלפת מנוע התרגום")
         }
         .frame(height: 56)
-        .background { shape.fill(.black.opacity(0.35)); shape.fill(maker.colors[1].opacity(lit ? 0.13 : 0)) }
+        .background { shape.fill(.black.opacity(0.35)); shape.fill(maker.colors[0].opacity(lit ? 0.09 : 0)) }
         .overlay { edge }
         .scaleEffect(down ? 0.97 : 1)
         .animation(.spring(response: 0.28, dampingFraction: 0.7), value: down)
@@ -89,16 +89,15 @@ struct SmartRow: View {
 
     /// White when it is only offered, in colors when it is in use, and turning only while it is made.
     @ViewBuilder private var edge: some View {
-        let colors = maker.colors + [maker.colors[0]]
         ZStack {
             if works, !still {
                 TimelineView(.animation(minimumInterval: 1.0 / 30)) { t in
-                    shape.strokeBorder(AngularGradient(colors: colors, center: .center, angle: .degrees(t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) * 60)), lineWidth: 1.5)
+                    ring(t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) * 60)
                 }
             } else {
                 shape.strokeBorder(.white.opacity(0.28), lineWidth: 1).opacity(lit ? 0 : 1)
-                shape.strokeBorder(AngularGradient(colors: colors, center: .center), lineWidth: 1.5).opacity(lit ? 1 : 0)
-                    .shadow(color: maker.colors[1].opacity(on ? 0.55 : 0), radius: on ? 6 : 0)
+                ring(0).opacity(lit ? 1 : 0)
+                    .shadow(color: maker.colors[0].opacity(on ? 0.55 : 0), radius: on ? 6 : 0)
             }
             // Once, when the list opens.
             shape.strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
@@ -107,6 +106,17 @@ struct SmartRow: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// The colors stand around the row as they stand in the logo itself. They are laid on a square and pressed to its shape, so every color gets its share of the long sides.
+    private func ring(_ turn: Double) -> some View {
+        GeometryReader { g in
+            Rectangle().fill(AngularGradient(stops: maker.ring, center: .center, angle: .degrees(turn)))
+                .frame(width: g.size.width, height: g.size.width)
+                .scaleEffect(x: 1, y: g.size.height / max(1, g.size.width))
+                .frame(width: g.size.width, height: g.size.height)
+        }
+        .mask { shape.strokeBorder(.white, lineWidth: 1.6) }
     }
 
     /// The check is there only when the words are ready and on the screen.
@@ -146,6 +156,13 @@ struct SmartRow: View {
 }
 
 extension Maker {
+    /// From the right side and on with the clock. Gemini: blue on the right, green below, yellow and orange on the left, red above.
+    var ring: [Gradient.Stop] {
+        guard self == .gemini else { return (colors + [colors[0]]).enumerated().map { .init(color: $0.element, location: Double($0.offset) / 4) } }
+        let blue = Color(red: 0.25, green: 0.53, blue: 1)
+        return [.init(color: blue, location: 0), .init(color: blue, location: 0.09), .init(color: Color(red: 0.16, green: 0.72, blue: 0.38), location: 0.25), .init(color: Color(red: 0.98, green: 0.80, blue: 0.14), location: 0.44),
+                .init(color: Color(red: 1, green: 0.58, blue: 0.16), location: 0.57), .init(color: Color(red: 0.95, green: 0.27, blue: 0.24), location: 0.73), .init(color: Color(red: 0.62, green: 0.42, blue: 0.86), location: 0.87), .init(color: blue, location: 0.94), .init(color: blue, location: 1)]
+    }
     /// The first three are the main ones.
     var colors: [Color] {
         self == .gemini ? [Color(red: 0.26, green: 0.52, blue: 0.96), Color(red: 0.61, green: 0.45, blue: 0.80), Color(red: 0.85, green: 0.40, blue: 0.55), Color(red: 0.36, green: 0.78, blue: 0.96)]
