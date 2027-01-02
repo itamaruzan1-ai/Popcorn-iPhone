@@ -101,6 +101,7 @@ struct TeaserVideo: UIViewRepresentable {
         context.coordinator.tell = tell
         c.userContentController.add(context.coordinator, name: "app")
         c.userContentController.addUserScript(WKUserScript(source: Self.eyes, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        c.userContentController.addUserScript(TrailerWords.script(!trailer.hebrew))
         let w = WKWebView(frame: .zero, configuration: c)
         w.isOpaque = false
         w.backgroundColor = .black
