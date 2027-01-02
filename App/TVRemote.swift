@@ -300,6 +300,7 @@ struct TVRemotePage: View {
         .padding(.top, 26)
         .frame(maxWidth: 560, maxHeight: .infinity, alignment: .top)
         .animation(.easeInOut(duration: 0.25), value: play.playback == nil)
+        .interactiveDismissDisabled(scrub != nil)
     }
 
     private var head: some View {
@@ -369,6 +370,7 @@ private struct PlaybackStrip: View {
     @State private var last: CGFloat?
     @State private var gain: Double = 1
     @State private var moved = false
+    @State private var waiting: Task<Void, Never>?      // the finger rests on it
     @GestureState private var touching = false
 
     var body: some View {
@@ -392,7 +394,7 @@ private struct PlaybackStrip: View {
         .environment(\.layoutDirection, .rightToLeft)
         .accessibilityElement(children: .combine)
         // A call or a notification can cut the touch off; then nothing moves.
-        .onChange(of: touching) { _, on in if !on { DispatchQueue.main.async { scrub = nil } } }
+        .onChange(of: touching) { _, on in if !on { waiting?.cancel(); waiting = nil; DispatchQueue.main.async { scrub = nil } } }
         .onDisappear { scrub = nil }
     }
 
@@ -410,38 +412,53 @@ private struct PlaybackStrip: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.18))
                 Capsule().fill(.white).frame(width: max(4, g.size.width * min(1, max(0, part))))
+                    // What can be pulled is seen.
+                    .overlay(alignment: .trailing) { Circle().fill(.white).frame(width: 13, height: 13).alignmentGuide(.trailing) { $0[HorizontalAlignment.center] }.opacity(held ? 0 : 1) }
             }
             .frame(height: held ? 12 : 4)
             .frame(maxHeight: .infinity)
             .animation(.spring(response: 0.3, dampingFraction: 0.75), value: held)
             .contentShape(Rectangle())
-            .gesture(hold(width: g.size.width))
+            .highPriorityGesture(hold(width: g.size.width))
         }
-        .frame(height: 26)
+        .frame(height: 40)
+        .padding(.vertical, -7)
     }
 
+    /// A short hold, as in the remote app, or simply pulling sideways. It goes before the sheet's own gesture: otherwise the sheet
+    /// takes the finger when it goes down for a finer step.
     private func hold(width: CGFloat) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.35, maximumDistance: 12)
-            .sequenced(before: DragGesture(minimumDistance: 0))
+        DragGesture(minimumDistance: 0)
             .updating($touching) { _, on, _ in on = true }
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
+            .onChanged { drag in
                 if scrub == nil {
-                    last = nil
-                    gain = 1
-                    moved = false
-                    scrub = Scrub(time: playback.current)
-                    Haptics.strong()
+                    if waiting == nil {
+                        waiting = Task {
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            if !Task.isCancelled, touching, scrub == nil { take() }
+                        }
+                    }
+                    guard abs(drag.translation.width) > 7 else { return }
+                    take()
+                    last = drag.location.x
                 }
-                guard let drag else { return }
                 move(drag, width: width)
             }
             .onEnded { _ in
+                waiting?.cancel()
+                waiting = nil
                 guard let to = scrub?.time else { return }
                 if moved { TVPlay.shared.seek(to) }
                 Haptics.tap()
                 scrub = nil
             }
+    }
+    private func take() {
+        last = nil
+        gain = 1
+        moved = false
+        scrub = Scrub(time: playback.current)
+        Haptics.strong()
     }
 
     private func move(_ drag: DragGesture.Value, width: CGFloat) {
