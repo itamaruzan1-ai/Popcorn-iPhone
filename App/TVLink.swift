@@ -328,10 +328,12 @@ final class TVLink: ObservableObject {
     struct Playing { let match: MediaMatch, episode: Episode?, at: Double, length: Double, paused: Bool, on: Bool, more: Bool }
     enum Answer { case on(Playing), nothing, silent }
     /// A key of the small remote; an empty one only asks.
-    func act(_ what: String) async -> Answer {
+    func act(_ what: String, island: Bool = false) async -> Answer {
         guard let name else { return .nothing }
         do {
-            let a = try await ask("do", ["act": what], of: Device(id: name), wait: 5)
+            var q: [String: Any] = ["act": what]
+            if island, let n = HomeNumber.mine { q["island"] = n }
+            let a = try await ask("do", q, of: Device(id: name), wait: 5)
             guard let n = a["now"] as? [String: Any], let m = Self.match(n["t"]) else { return .nothing }
             return .on(Playing(match: m, episode: Self.episode(n), at: n["at"] as? Double ?? 0, length: n["l"] as? Double ?? 0, paused: n["paused"] as? Bool ?? false,
                                on: n["on"] as? Bool ?? true, more: n["more"] as? Bool ?? false))
@@ -386,6 +388,7 @@ final class TVLink: ObservableObject {
             }
         }
         if now != playing { now = playing }
+        if let p = playing, p.device.kind == .tv { TVIsland.shared.notice(p.match, p.episode, at: p.at) }
         if let name, others.contains(where: { $0.id == name }) { await catchUp() }
     }
     private static func told(_ since: Date) -> [[String: Any]] {

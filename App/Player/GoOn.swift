@@ -177,11 +177,11 @@ struct OfferLine: View {
             if let t = o?.text { Badges(facts: .init(t)) }
             if o?.dub == true {
                 HStack(spacing: 4) {
-                    Image("Speaking").renderingMode(.template).resizable().scaledToFit().frame(height: 11).accessibilityHidden(true)
+                    Image("Dubbing").renderingMode(.template).resizable().scaledToFit().frame(height: 12).accessibilityHidden(true)
                     Text("דיבוב עברי").font(.system(size: 10, weight: .bold)).fixedSize()
                 }
                 .foregroundStyle(.white.opacity(0.9))
-                .environment(\.layoutDirection, .rightToLeft)          // the head on the right, and it speaks toward the words
+                .environment(\.layoutDirection, .rightToLeft)
                     .padding(.horizontal, 6).frame(height: 17)
                     .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 0.7))
             }

@@ -1,5 +1,6 @@
 import ActivityKit
 import AVFoundation
+import Darwin
 import ImageIO
 import UIKit
 
@@ -36,6 +37,15 @@ final class TVIsland {
         follow()
     }
 
+    /// The app was opened, and the TV plays something that wasn't sent from here.
+    func notice(_ m: MediaMatch, _ e: Episode?, at: Double) {
+        if let a = activity, a.activityState == .active || a.activityState == .stale { return }
+        adopt()
+        guard activity == nil, UIApplication.shared.applicationState == .active, PlayerCenter.shared.request == nil, refused != m.id else { return }
+        begin(m, e, at: at)
+    }
+    private var refused: String?        // swiped away by hand: not again for the same film
+
     /// One that is left from before the app was closed: is it still true?
     func adopt() {
         guard activity == nil, let a = Activity<TVAttributes>.activities.first(where: { $0.activityState == .active }) else { return }
@@ -71,7 +81,7 @@ final class TVIsland {
             s.playing = a == .play
             await put(s)
         }
-        if case .on(let n) = await TVLink.shared.act(a.rawValue) { await show(n) }
+        if case .on(let n) = await TVLink.shared.act(a.rawValue, island: true) { await show(n) }
     }
 
     /// Asks the TV. While it still looks for the film quite often, and then only now and then.
@@ -83,8 +93,12 @@ final class TVIsland {
                 guard let self, self.activity != nil else { return }
                 try? await Task.sleep(nanoseconds: self.last?.waiting == true ? 3_000_000_000 : 15_000_000_000)
                 guard !Task.isCancelled else { return }
+                if let s = self.activity?.activityState, s == .dismissed || s == .ended {
+                    self.refused = s == .dismissed ? self.film : nil
+                    return self.end()
+                }
                 self.quiet(true)
-                switch await TVLink.shared.act("") {
+                switch await TVLink.shared.act("", island: true) {
                 case .on(let n):
                     silent = 0
                     await self.show(n)
@@ -204,5 +218,23 @@ final class TVIsland {
         f.opaque = true
         let size = CGSize(width: width, height: width * 1.5)
         return UIGraphicsImageRenderer(size: size, format: f).image { _ in i.draw(in: CGRect(origin: .zero, size: size)) }
+    }
+}
+
+/// The last number of this phone's address in the home network, the same in every app on it. By it the remote and Popcorn know
+/// through the TV that they are on one phone, and only one of them shows the island.
+enum HomeNumber {
+    static var mine: Int? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return nil }
+        defer { freeifaddrs(list) }
+        var next = list
+        while let i = next?.pointee {
+            next = i.ifa_next
+            guard let a = i.ifa_addr, a.pointee.sa_family == UInt8(AF_INET), String(cString: i.ifa_name) == "en0" else { continue }
+            let ip = a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            return Int(ip & 255)
+        }
+        return nil
     }
 }
