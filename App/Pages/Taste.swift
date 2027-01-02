@@ -1619,8 +1619,11 @@ final class Taste: ObservableObject {
 
     /// The shelves of the Israeli films, year after year.
     func israeliFilmYears() async -> [Rail] {
-        let grew = await nostalgia(.movie)
-        return (await Self.years(.movie)) + (grew.count >= 4 ? [Rail(id: "ilnostalgiafilms", title: "נוסטלגיה", items: grew)] : [])
+        // The lemon popsicles stand together, from the first to the last, and not among the others.
+        let set = await TMDB.get("/collection/167552?language=he-IL")
+        let lemon = (set?["parts"] as? [[String: Any]] ?? []).compactMap { Candidate($0, kind: "movie") }.sorted { ($0.date.isEmpty ? "9" : $0.date) < ($1.date.isEmpty ? "9" : $1.date) }
+        let those = Set(lemon.map(\.id)), grew = await nostalgia(.movie).filter { !those.contains($0.id) }
+        return (await Self.years(.movie)) + (lemon.count >= 4 ? [Rail(id: "ileskimo", title: "אסקימו לימון", items: lemon)] : []) + (grew.count >= 4 ? [Rail(id: "ilnostalgiafilms", title: "נוסטלגיה", items: grew)] : [])
     }
 
     /// Israeli titles of the years up to 2008, by a fixed list.
@@ -1944,6 +1947,61 @@ final class Taste: ObservableObject {
         rails = rails.filter { $0.items.count >= 4 }
         // Not kept when the net was gone in the middle.
         if rails.count >= 5 { dubbedRails[kind] = (Date(), rails) }
+        return rails
+    }
+
+    private var genreKept: [String: (date: Date, rails: [Rail])] = [:]
+
+    /// The page of a genre: what is hot in it, the shelves that only it has, and the best, the new and the hidden. Every title stands once.
+    func genre(_ f: WatchFilter, _ kind: WatchKind) async -> [Rail] {
+        let key = f.rawValue + kind.tmdb
+        if let k = genreKept[key], Date().timeIntervalSince(k.date) < 12 * 3600 { return k.rails }
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        let day = kind == .movie ? "primary_release_date" : "first_air_date", new = df.string(from: Date().addingTimeInterval(-300 * 86400))
+        func real(_ q: String) -> String {
+            q.replacingOccurrences(of: "@from", with: day + ".gte").replacingOccurrences(of: "@to", with: day + ".lte").replacingOccurrences(of: "@new", with: new)
+                + (f == .anime ? "" : "&without_keywords=210024")
+        }
+        guard let usual = f.queries.first(where: { $0.0 == kind.tmdb })?.1 else { return [] }
+        // What makes it this genre, without how it is sorted.
+        let base = usual.split(separator: "&").filter { !$0.hasPrefix("sort_by") && !$0.hasPrefix("vote_") }.joined(separator: "&")
+            + ([.horror, .thriller, .crime, .war, .romance].contains(f) ? "&without_genres=16" : "")
+        let timed = f == .fresh || f == .classic, known = kind == .movie ? 1 : 4      // a series has about a quarter of the votes
+        typealias Want = (id: String, title: String, query: String)
+        let own = GenreShelves.own(f, kind).enumerated().map { (i, s) -> Want in ("own\(i)", s.title, "sort_by=popularity.desc&" + real(s.query)) }
+        // Others at the head tomorrow.
+        let turn = own.isEmpty ? 0 : Int(Date().timeIntervalSince1970 / 86400) % own.count, turned = Array(own[turn...] + own[..<turn])
+        let many = [.documentary, .war, .fresh].contains(f) ? 400 : 3000
+        var wants: [Want] = [("hot", f == .classic ? "הקלאסיקות שכולם חוזרים אליהן" : "הכי חמים עכשיו", "sort_by=popularity.desc&vote_count.gte=\(60 / known)&" + real(base))]
+        wants += turned.prefix(4)
+        if !timed { wants.append(("new", "חדשים", "sort_by=popularity.desc&vote_count.gte=\(40 / known)&" + real(base + "&@from=@new"))) }
+        wants += turned.dropFirst(4).prefix(4)
+        wants.append(("best", "הכי אהובים בכל הזמנים", "sort_by=vote_average.desc&vote_count.gte=\(many / known)&" + real(base)))
+        wants += turned.dropFirst(8)
+        wants.append(("gems", "פנינים נסתרות", "sort_by=vote_average.desc&vote_count.gte=\(200 / known)&vote_count.lte=\(1200 / known)&vote_average.gte=\(f == .horror ? 6.6 : 7.2)&" + real(base)))
+        let type = kind.tmdb
+        let got = await withTaskGroup(of: (Int, [Candidate]).self) { group in
+            for (i, w) in wants.enumerated() {
+                let q = w.query
+                group.addTask { (i, await Self.twoPages(type, q)) }
+            }
+            var out: [Int: [Candidate]] = [:]
+            for await (i, l) in group { out[i] = l }
+            return out
+        }
+        var used = Set(entries.filter { $0.vote == .disliked }.map(\.id)), rails: [Rail] = []
+        for (i, w) in wants.enumerated() {
+            var once = Set<String>()
+            var items = Array((got[i] ?? []).filter { !used.contains($0.id) && $0.backdrop != nil && once.insert($0.id).inserted }.prefix(w.id == "hot" ? 10 : 20))
+            guard items.count >= 5 else { continue }
+            used.formUnion(items.map(\.id))
+            if w.id == "hot" { for n in items.indices { items[n].place = n + 1 } }
+            rails.append(Rail(id: key + w.id, title: w.title, items: items, shelf: w.id, ranked: w.id == "hot"))
+        }
+        // Not kept when the net was gone in the middle.
+        if rails.count >= 4 { genreKept[key] = (Date(), rails) }
         return rails
     }
 

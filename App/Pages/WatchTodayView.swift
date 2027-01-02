@@ -293,6 +293,7 @@ private struct ArrangeDiscovery: View {
     @AppStorage("filterHidden") private var filterHidden = ""
     @AppStorage(Shelves.orderKey) private var shelfOrder = ""
     @AppStorage(Shelves.hiddenKey) private var shelfHidden = ""
+    @AppStorage(MoodLight.key) private var mood = true
 
     private struct Item: Identifiable { let id: String; let emoji: String?; let title: String; let fixed: Bool }
 
@@ -318,6 +319,9 @@ private struct ArrangeDiscovery: View {
                 } footer: {
                     Text(part == .categories ? "השורה למעלה בעמוד הגילוי. גוררים מהפסים, והעין מסתירה."
                                              : "המדפים בעמוד הגילוי, מתחת ל\"פופולרי היום\". כותר שמתאים לשני מדפים מופיע בעליון.")
+                }
+                if part == .categories {
+                    Section { Toggle("אווירה בעמודי הז׳אנרים", isOn: $mood) } footer: { Text("גוון עדין אחר לכל ז׳אנר. כבוי: הרקע הרגיל.") }
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -592,7 +596,9 @@ private struct RailRow: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 if let symbol { Image(systemName: symbol).font(.title3) }
-                if let badge {
+                if id == "ileskimo", let u = Bundle.main.url(forResource: "eskimo", withExtension: "png"), let i = UIImage(contentsOfFile: u.path) {
+                    Image(uiImage: i).resizable().aspectRatio(contentMode: .fit).frame(height: 34).accessibilityHidden(true)
+                } else if let badge {
                     ChannelBadge(logo: logo, number: badge)
                 } else if let logo {
                     Poster(url: logo)
@@ -857,7 +863,7 @@ private struct DiscoverView: View {
     @ObservedObject private var shorts = ShortOnes.shared
     @State private var above: CGFloat = 0
     @State private var room = CGSize.zero
-    private var wide: Bool { home && look == .full && room.width > 0 }
+    private var wide: Bool { look == .full && room.width > 0 }
     @Namespace private var pill
     @State private var hot: [Candidate] = []
     @State private var front: String?
@@ -865,6 +871,8 @@ private struct DiscoverView: View {
     @State private var box: [Candidate] = []            // the box office, among the Israeli films
     @State private var israel: [Taste.Rail] = []        // the shelves of the Israeli series
     @State private var dubbed: [Taste.Rail] = []       // of the dubbed ones: known, new, by years
+    @State private var genre: [WatchFilter: [Taste.Rail]] = [:]        // a genre has shelves of its own; empty when they didn't come
+    @AppStorage(MoodLight.key) private var mood = true
     @State private var page = 0
     @State private var loading = false
     @State private var ended = false
@@ -875,15 +883,20 @@ private struct DiscoverView: View {
     private var home: Bool { filter == .all }
     @State private var own: WatchFilter?            // what was chosen on this page itself
     /// The turning row: today's ten, or the ten leaders of the chosen category.
-    private var leaders: [Candidate] { home ? hot.filter(stays) : Array(list.prefix(10)) }
+    private var leaders: [Candidate] { home ? hot.filter(stays) : plain ? Array(list.prefix(10)) : (genre[filter]?.first?.items ?? []).filter(stays) }
+    /// The Israeli and the dubbed have their own ways; and so it is when the shelves of a genre didn't come.
+    private var shelved: Bool { filter == .israeli || filter == .dubbed }
+    private var plain: Bool { shelved || genre[filter]?.isEmpty == true }
+    private var waits: Bool { !home && !shelved && genre[filter] == nil }
     /// What was sent away isn't drawn again, also before the lists are asked for anew.
     private func stays(_ c: Candidate) -> Bool { taste.vote(for: c.match) != .disliked }
     private var grid: [Candidate] {
         if home { return list.filter(stays) }
+        if !plain { return list.filter(stays) }
         let shelf = Set(boxShelf.map(\.id) + ownRails.flatMap { $0.items.map(\.id) })
         return list.dropFirst(10).filter { !shelf.contains($0.id) }
     }
-    private var ownRails: [Taste.Rail] { list.isEmpty ? [] : filter == .israeli ? israel : filter == .dubbed ? dubbed : [] }
+    private var ownRails: [Taste.Rail] { home ? [] : !shelved ? Array((genre[filter] ?? []).dropFirst()) : list.isEmpty ? [] : filter == .israeli ? israel : dubbed }
     /// Without the ones that lead right above it.
     private var boxShelf: [Candidate] {
         guard filter == .israeli, kind == .movie, !list.isEmpty else { return [] }
@@ -897,9 +910,11 @@ private struct DiscoverView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if wide {
-                        Hero(items: leaders, front: $front, above: above + 10, size: room, open: open, play: play).id("hero" + kind.rawValue)
-                        begun
-                        DownloadShelf()
+                        Hero(items: leaders, front: $front, above: home ? above + 10 : 0, size: room, open: open, play: play, within: filter.within, rest: home ? 0 : above + 64).id("hero" + kind.rawValue + filter.rawValue)
+                        if home {
+                            begun
+                            DownloadShelf()
+                        }
                         ten
                     } else {
                     Showcase(title: home ? (kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום") : filter == .israeli && kind == .series ? "חמים עכשיו" : "\(filter.title) – המובילים",
@@ -919,21 +934,30 @@ private struct DiscoverView: View {
                         shelves
                     }
                     if boxShelf.count >= 3 { rail("box", "שוברי הקופות", boxShelf.map(\.match)) }
-                    ForEach(ownRails) { r in rail(r.id, r.title, r.items.map(\.match), logo: r.logo, badge: r.badge) }
-                    if !grid.isEmpty || !home {
-                        Text(home ? "עוד לגלות" : "הכול ב\(filter.title)").font(.title3.bold()).padding(.horizontal, 20)
+                    ForEach(ownRails) { r in ownShelf(r) }
+                    if waits {
+                        ForEach(0..<2, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 12) {
+                                Shimmer().frame(width: 120, height: 18)
+                                HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: Pad.size(116), height: Pad.size(174)) } }
+                            }
+                            .padding(.horizontal, 20)
+                        }
+                    }
+                    if !grid.isEmpty || !home && !waits {
+                        Text(home ? "עוד לגלות" : plain ? "הכול ב\(filter.title)" : kind == .movie ? "עוד ועוד סרטים" : "עוד ועוד סדרות").font(.title3.bold()).padding(.horizontal, 20)
                     }
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(grid) { c in
                             tile(c.match, in: "more", width: nil)
                                 .onAppear { if c.id == grid.last?.id { loadMore() } }
                         }
-                        if grid.isEmpty && !home && !ended {
+                        if grid.isEmpty && !home && !ended && !waits {
                             ForEach(0..<6, id: \.self) { _ in Shimmer(corner: 12).aspectRatio(2 / 3, contentMode: .fit) }
                         }
                     }
                     .padding(.horizontal, 20)
-                    if !ended && !taste.rails.isEmpty {
+                    if !ended && !taste.rails.isEmpty && !waits {
                         ProgressView().frame(maxWidth: .infinity).onAppear { loadMore() }
                     }
                 }
@@ -947,7 +971,7 @@ private struct DiscoverView: View {
             .sharpScrollEdges()
         }
         .onGeometryChange(for: [CGFloat].self) { [$0.safeAreaInsets.top, $0.size.width, $0.size.height] } action: { v in above = v[0]; room = CGSize(width: v[1], height: v[2]) }
-        .background { Ambient(url: (leaders.first { $0.id == front } ?? leaders.first)?.match.poster) }
+        .background { Ambient(url: (leaders.first { $0.id == front } ?? leaders.first)?.match.poster).overlay { if mood, !home { MoodLight(color: filter.mood).id(filter).transition(.opacity) } } }
         .task {
             await leadersOfToday()
         }
@@ -961,6 +985,15 @@ private struct DiscoverView: View {
         }
         .onAppear { if !home && list.isEmpty { loadMore() } }
         .task(id: filter) {
+            if waits {
+                let f = filter, shelves = await taste.genre(f, kind)
+                guard !Task.isCancelled, filter == f else { return }
+                withAnimation(.easeOut(duration: 0.3)) {
+                    genre[f] = shelves
+                    front = leaders.first?.id
+                }
+                loadMore()
+            }
             if filter == .dubbed, dubbed.isEmpty {
                 let shelves = await taste.dubbedShelves(kind)
                 withAnimation(.easeOut(duration: 0.3)) { dubbed = shelves }
@@ -1059,16 +1092,17 @@ private struct DiscoverView: View {
         run += 1
         ended = false
         loading = false
-        front = f == .all ? hot.first?.id : nil
+        if genre[f]?.isEmpty == true { genre[f] = nil }         // maybe the net is back
+        front = f == .all ? hot.first?.id : genre[f]?.first?.items.first?.id
         if f != .all { loadMore() }
     }
 
     private func loadMore() {
-        guard !loading, !ended else { return }
+        guard !loading, !ended, !waits else { return }
         loading = true
-        let f = filter, mine = run
+        let f = filter, mine = run, above = Set(f == .all ? [] : (genre[f] ?? []).flatMap { $0.items.map(\.id) })
         Task {
-            var seen = Set(list.map(\.id)), new: [Candidate] = [], n = page, over = false
+            var seen = above.union(list.map(\.id)), new: [Candidate] = [], n = page, over = false
             // Much of a page may be on the shelves already, so go on until there is something to show.
             repeat {
                 n += 1
@@ -1081,7 +1115,7 @@ private struct DiscoverView: View {
                 list += new
                 page = n
                 ended = over
-                if f != .all && front == nil { front = list.first?.id }
+                if f != .all && front == nil { front = leaders.first?.id }
             }
             loading = false
         }
@@ -1138,7 +1172,7 @@ private struct DiscoverView: View {
     @ViewBuilder private var ten: some View {
         let l = Array(leaders.prefix(10))
         if !l.isEmpty {
-            rail("ten" + kind.rawValue, kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום", l.map(\.match),
+            rail("ten" + kind.rawValue, !home ? (plain ? "\(filter.title) – המובילים" : genre[filter]?.first?.title ?? "") : kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום", l.map(\.match),
                  places: Dictionary(l.enumerated().map { ($0.element.id, $0.offset + 1) }) { a, _ in a })
         }
     }
@@ -1181,6 +1215,18 @@ private struct DiscoverView: View {
         for i in out.indices { out[i].items.removeAll { no.contains($0.id) } }
         return out.filter { !off.contains($0.shelf) && !$0.items.isEmpty }.enumerated()
             .sorted { (place($0.element), $0.offset) < (place($1.element), $1.offset) }.map(\.element)
+    }
+
+    /// A shelf of the Israeli, of the dubbed or of a genre.
+    @ViewBuilder private func ownShelf(_ r: Taste.Rail) -> some View {
+        let items = r.items.filter(stays)
+        if !shelved, trailers, r.shelf == "new" || r.id == ownRails.first?.id {
+            TrailerShelf(id: r.id, title: r.title, items: items.prefix(12).map { .init(match: $0.match, line: Taste.genreLine($0)) }, open: open, play: play)
+        } else if !shelved, r.shelf == "best" {
+            TallRow(id: r.id, title: r.title, symbol: "heart.fill", items: items.map(\.match), open: open, play: play)
+        } else {
+            rail(r.id, r.title, items.map(\.match), logo: r.logo, badge: r.badge)
+        }
     }
 
     private func rail(_ id: String, _ title: String, _ items: [MediaMatch], logo: URL? = nil, badge: String? = nil, symbol: String? = nil,

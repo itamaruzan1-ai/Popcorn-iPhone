@@ -59,6 +59,8 @@ struct Hero: View {
     let size: CGSize
     let open: (MediaMatch, String) -> Void
     let play: (MediaMatch) -> Void
+    var within = "היום"            // what it is the leader of
+    var rest: CGFloat = 0           // where its top stands on the screen
 
     @ObservedObject private var art = HeroArt.shared
     @ObservedObject private var taste = Taste.shared
@@ -98,7 +100,7 @@ struct Hero: View {
         }
         // Pulled down it grows, and leaves no gap over it.
         .visualEffect { c, p in
-            let y = max(0, p.frame(in: .global).minY)
+            let y = max(0, p.frame(in: .global).minY - rest)
             return c.scaleEffect(1 + y / max(1, p.size.height), anchor: .bottom)
         }
         .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 260 } action: { seen = $0 }
@@ -131,7 +133,7 @@ struct Hero: View {
                     HeroPicture(candidate: c, across: across, front: c.id == now?.id)
                         .frame(width: size.width, height: height)
                         // It goes slower than the page: the picture is deeper than what is written on it.
-                        .visualEffect { v, p in v.offset(x: -p.frame(in: .scrollView(axis: .horizontal)).minX * 0.25, y: max(0, -p.frame(in: .global).minY) * 0.3) }
+                        .visualEffect { v, p in v.offset(x: -p.frame(in: .scrollView(axis: .horizontal)).minX * 0.25, y: max(0, rest - p.frame(in: .global).minY) * 0.3) }
                         .frame(width: size.width, height: height)
                         .clipped()
                         .contentShape(Rectangle())
@@ -159,7 +161,7 @@ struct Hero: View {
         let m = c.match, saved = taste.vote(for: m) == .want
         return VStack(spacing: 12) {
             VStack(spacing: 8) {
-                Text("מקום \(place + 1) היום").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                Text("מקום \(place + 1) \(within)").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
                     .padding(.horizontal, 10).frame(height: 24).background(Capsule().fill(.black.opacity(0.45)))
                 HeroName(match: m, hidden: art.picture(c, across: across).words)
                 HStack(spacing: 7) {
