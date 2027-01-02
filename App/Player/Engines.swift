@@ -511,7 +511,15 @@ private final class MPVCore: @unchecked Sendable {
 final class MPVEngine: PlayerEngine {
     private final class Surface: UIView {
         let video = VideoLayer()
-        var over: CALayer?
+        var over: CALayer?, mat: CALayer?
+        var spot: (CGRect) -> CGRect = { $0 }
+        func settle() {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            over?.frame = spot(bounds)
+            mat?.frame = bounds
+            CATransaction.commit()
+        }
         var resized: (CGSize) -> Void = { _ in }
         /// The last scene of the window, over everything, while the page gets its own picture back.
         let curtain = UIImageView()
@@ -536,9 +544,9 @@ final class MPVEngine: PlayerEngine {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             video.frame = bounds
-            over?.frame = bounds
             curtain.frame = bounds
             CATransaction.commit()
+            settle()
             let k = video.contentsScale, size = CGSize(width: (bounds.width * k).rounded(), height: (bounds.height * k).rounded())
             guard size.width > 1, size.height > 1, size != told else { return }
             told = size
@@ -561,7 +569,11 @@ final class MPVEngine: PlayerEngine {
         core = MPVCore(surface.video, floater.press) { [weak self] e in Task { @MainActor in self?.heard(e) } }
         surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)); self?.look() }
         surface.over = floater.layer
+        surface.mat = floater.mat
+        surface.layer.addSublayer(floater.mat)
         surface.layer.addSublayer(floater.layer)
+        surface.spot = { [weak self] room in self.map { $0.floater.spot(in: room, filled: $0.filled) } ?? room }
+        floater.shaped = { [weak self] in self?.surface.settle() }
         floater.state = { [weak self] in self?.now ?? (0, 0, true) }
         floater.play = { [weak self] on in if on { self?.play() } else { self?.pause() } }
         floater.jump = { [weak self] s in if let self { seek(max(0, now.time + s)) } }
@@ -594,6 +606,7 @@ final class MPVEngine: PlayerEngine {
             }
             if Date().timeIntervalSince(checked) > 1.5, UIApplication.shared.applicationState == .active {
                 checked = Date()
+                surface.settle()
                 if floater.wake() { floater.retire(); tell?(.floating(false)); back() } else if primed != .distantPast { floater.check() }
             }
         case .ready(let l): now.length = l; floater.prepare(); floater.refresh()
@@ -609,6 +622,7 @@ final class MPVEngine: PlayerEngine {
 
     func float() {
         if floater.on { return floater.stop() }
+        surface.settle()
         floater.still(surface, filled: filled)
         floater.begin()
         small()
@@ -619,6 +633,7 @@ final class MPVEngine: PlayerEngine {
         if on {
             if floater.wake() { tell?(.floating(false)) }
             guard !floater.on, !floater.ready, !now.paused, now.length > 0, floats else { return }
+            surface.settle()
             floater.still(surface, filled: filled)
             floater.standBy()
             small()
@@ -668,6 +683,7 @@ final class MPVEngine: PlayerEngine {
         guard !covered, let i = floater.press.latest() else { return }
         covered = true
         cover += 1
+        surface.settle()
         surface.curtain.contentMode = filled ? .scaleAspectFill : .scaleAspectFit
         surface.curtain.image = UIImage(cgImage: i)
         surface.curtain.alpha = 1

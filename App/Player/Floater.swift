@@ -27,6 +27,8 @@ final class Floater: NSObject {
     var jump: (Double) -> Void = { _ in }
     var state: () -> (time: Double, length: Double, paused: Bool) = { (0, 0, false) }
     let press = FramePress()
+    /// The black behind the window's own picture, over the one of the page that stands still meanwhile.
+    let mat = CALayer()
     private var controller: AVPictureInPictureController?
     private var attempt: Task<Void, Never>?
     private var begun = Date.distantPast, misses = 0
@@ -63,6 +65,9 @@ final class Floater: NSObject {
         super.init()
         layer.videoGravity = .resizeAspect
         layer.backgroundColor = UIColor.black.cgColor
+        mat.backgroundColor = UIColor.black.cgColor
+        mat.zPosition = 0.5
+        mat.isHidden = true
         layer.zPosition = -1                // under the picture of the page, but always there and never empty: see prime
         let out = layer.sampleBufferRenderer
         press.output = { sample in
@@ -83,11 +88,14 @@ final class Floater: NSObject {
     func prime(_ width: Int, _ height: Int) {
         guard !on, !ready else { return }
         shape = (width, height)
+        shaped()
         prepare()
         press.black(width, height)
         controller?.invalidatePlaybackState()
     }
     private var shape: (Int, Int)?
+    /// The place of the film may be another one now.
+    var shaped: () -> Void = {}
 
     /// The scene of this very moment takes the place of the black, so that the window opens with the film in it and not empty.
     func still(_ page: UIView, filled: Bool) {
@@ -116,7 +124,18 @@ final class Floater: NSObject {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.zPosition = z
+        mat.isHidden = z < 0
         CATransaction.commit()
+    }
+
+    /// Where the film itself is in the page, without its black. The window flies out of this place and back into it. When it was the whole page, the
+    /// phone filled what was left of it with the film, large and blurred, until the window was gone.
+    func spot(in room: CGRect, filled: Bool) -> CGRect {
+        guard let s = shape, s.0 > 1, s.1 > 1, room.width > 1, room.height > 1 else { return room }
+        var r = AVMakeRect(aspectRatio: CGSize(width: s.0, height: s.1), insideRect: room)
+        if filled { let k = max(room.width / r.width, room.height / r.height); r = CGRect(x: room.midX - r.width * k / 2, y: room.midY - r.height * k / 2, width: r.width * k, height: r.height * k) }
+        let u = press.part()
+        return CGRect(x: r.minX + u.minX * r.width, y: r.minY + u.minY * r.height, width: r.width * u.width, height: r.height * u.height)
     }
 
     /// The frames are asked for; the window opens with the first of them.
@@ -320,6 +339,14 @@ final class FramePress: @unchecked Sendable {
 
     /// What is cut away of a picture of this size. Asked only while no frames come.
     func rim(_ width: Int, _ height: Int) -> Rim { queue.sync { width == shape.width && height == shape.height ? cut : Rim() } }
+
+    /// The part of the picture that isn't black, in shares of it.
+    func part() -> CGRect {
+        queue.sync {
+            let w = CGFloat(max(1, shape.width)), h = CGFloat(max(1, shape.height))
+            return CGRect(x: CGFloat(cut.left) / w, y: CGFloat(cut.top) / h, width: max(0.1, 1 - CGFloat(cut.left + cut.right) / w), height: max(0.1, 1 - CGFloat(cut.top + cut.bottom) / h))
+        }
+    }
 
     /// One picture that is ready, with the words of this moment.
     func show(_ i: CGImage) {
