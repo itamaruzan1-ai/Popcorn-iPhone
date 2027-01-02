@@ -178,7 +178,8 @@ final class Buzz {
         case .firm: return [tap(0, 0.95, 0.6)]
         case .liked: return [tap(0, 0.5, 0.3), tap(0.13, 0.95, 0.35)]              // a heartbeat
         case .saved: return [tap(0, 0.35, 0.7), tap(0.1, 0.8, 0.25)]               // put down
-        case .hop(let forward): return forward ? [tap(0, 0.3, 0.5), tap(0.075, 0.75, 0.6)] : [tap(0, 0.75, 0.6), tap(0.075, 0.3, 0.5)]
+        // One soft touch: it comes again and again, and two knocks in a row rattle.
+        case .hop(let forward): return [tap(0, forward ? 0.36 : 0.32, forward ? 0.3 : 0.22)]
         case .hold: return [tap(0, 0.3, 0.6), tap(0.06, 0.5, 0.6), tap(0.13, 0.95, 0.65)]
         case .lock: return [tap(0, 1, 0.95), tap(0.07, 0.4, 0.3)]                   // the bolt, and it settles
         case .notch(let way): return [tap(0, 0.25 + 0.35 * Double(way), 0.4 + 0.4 * Double(way))]
