@@ -121,7 +121,7 @@ enum SubtitleFile {
         s.replacingOccurrences(of: #"\{\\?[^}]*\}|</?[^>]+>"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&nbsp;", with: " ").replacingOccurrences(of: "&quot;", with: "\"")
-            .split(separator: "\n").map { $0.replacingOccurrences(of: "[\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
+            .split(separator: "\n").map { $0.replacingOccurrences(of: "[\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}]", with: "", options: .regularExpression).replacingOccurrences(of: "[\\s\u{00A0}\u{2000}-\u{200B}\u{202F}\u{3000}\u{FEFF}]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private static let marks = CharacterSet(charactersIn: ".,!?:;\u{2026}"), dashes = CharacterSet(charactersIn: "-\u{2013}\u{2014}")
