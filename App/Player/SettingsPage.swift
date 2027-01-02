@@ -153,6 +153,7 @@ private struct HomeSettings: View {
             Section {
                 Picker("תצוגת הפתיחה", selection: $look) { ForEach(HomeLook.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
             } header: { Text("תצוגת הפתיחה") } footer: { Text(look == .full ? "סרט אחד על כל המסך, ומתחתיו המדפים." : "כרטיסים גדולים שמחליקים ביניהם.") }
+            Section { GoOnLooks() } header: { Text("המשך צפייה") } footer: { Text("בפוסטרים, לחיצה ממשיכה את הצפייה מיד, ומתחת יש מידע ועוד אפשרויות.") }
         }
         .navigationTitle("מסך הבית")
         .navigationBarTitleDisplayMode(.inline)

@@ -895,6 +895,7 @@ private struct DiscoverView: View {
                     if wide {
                         Hero(items: leaders, front: $front, above: above + 10, size: room, open: open, play: play).id("hero" + kind.rawValue)
                         begun
+                        ten
                     } else {
                     Showcase(title: home ? (kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום") : filter == .israeli && kind == .series ? "חמים עכשיו" : "\(filter.title) – המובילים",
                              items: leaders, front: $front, open: open, play: play)
@@ -1102,7 +1103,9 @@ private struct DiscoverView: View {
             .padding(.horizontal, 20)
         }
         ForEach(rows(mine).filter { !wide || $0.shelf != "continue" }) { r in
-            if r.shelf == "continue" || r.shelf == "athome" {
+            if r.shelf == "continue" {
+                GoOnRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: taste.progress($0)) }, drop: dropping(r), open: open, play: play)
+            } else if r.shelf == "athome" {
                 WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: r.shelf == "continue" ? taste.progress($0) : nil) }, big: r.shelf == "athome", drop: dropping(r), open: open, play: play)
             } else {
                 RailRow(id: r.id, title: r.title, items: r.items, logo: r.logo, symbol: r.shelf == "you" ? "hand.thumbsup.fill" : nil, places: r.places,
@@ -1114,7 +1117,16 @@ private struct DiscoverView: View {
     /// Under the large picture comes what was begun already.
     @ViewBuilder private var begun: some View {
         if let r = rows([]).first(where: { $0.shelf == "continue" }) {
-            WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: taste.progress($0)) }, drop: dropping(r), open: open, play: play)
+            GoOnRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: taste.progress($0)) }, drop: dropping(r), open: open, play: play)
+        }
+    }
+
+    /// The ten of today with their numbers, which the turning cards show by themselves.
+    @ViewBuilder private var ten: some View {
+        let l = Array(leaders.prefix(10))
+        if !l.isEmpty {
+            rail("ten" + kind.rawValue, kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום", l.map(\.match),
+                 places: Dictionary(l.enumerated().map { ($0.element.id, $0.offset + 1) }) { a, _ in a })
         }
     }
 
