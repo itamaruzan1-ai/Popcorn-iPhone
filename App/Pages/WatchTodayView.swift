@@ -574,7 +574,7 @@ private struct PosterTile: View {
             Button(action: open) { Label("תקציר וטריילר", systemImage: "info.circle") }
             LessKey(match: match)
             if let drop { Button(role: .destructive) { withAnimation { drop() } } label: { Label("הסרה מכאן", systemImage: "trash") } }
-        }
+        } preview: { PosterPeek(match: match) }
     }
 }
 

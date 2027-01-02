@@ -320,7 +320,7 @@ private struct TallCard: View {
             Button(action: play) { Label("הפעלה", systemImage: "play.fill") }
             Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
             LessKey(match: match)
-        }
+        } preview: { PosterPeek(match: match) }
         .accessibilityLabel(match.title)
         .task(id: match.id) {
             await art.ask(match)

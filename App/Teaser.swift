@@ -145,6 +145,7 @@ struct TeaserStage: View {
     let live: Bool                          // on the screen, and nothing lies over it
     var logo = true                         // its name over the picture, until the trailer starts
     var wait = 1.3
+    var quiet = false                       // in a preview: never a sound, and nothing to press
     var ended: () -> Void = {}
 
     @ObservedObject private var voice = TeaserVoice.shared
@@ -157,14 +158,14 @@ struct TeaserStage: View {
     @State private var art: UIImage?
     @State private var seen: String?                // it ended, or wasn't given: the picture stays
 
-    private var rests: Bool { !live || phase != .active || center.request != nil || center.settings }
+    private var rests: Bool { quiet ? !live : !live || phase != .active || center.request != nil || center.settings }
 
     var body: some View {
         Color.black
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
                 if let trailer, let of, of == match.id, seen != of {
-                    TeaserVideo(trailer: trailer, muted: !voice.on, paused: rests) { hear($0, of) }
+                    TeaserVideo(trailer: trailer, muted: quiet || !voice.on, paused: rests) { hear($0, of) }
                         .id(trailer.id)
                 }
             }
@@ -186,7 +187,7 @@ struct TeaserStage: View {
             }
             .clipped()
             .overlay(alignment: .topLeading) { ServiceMark(match: match).padding(14) }
-            .overlay(alignment: .bottomTrailing) { if plays, of == match.id { keys.transition(.opacity) } }
+            .overlay(alignment: .bottomTrailing) { if plays, !quiet, of == match.id { keys.transition(.opacity) } }
             .contentShape(Rectangle())
             .task(id: match.id) {
                 art = nil
