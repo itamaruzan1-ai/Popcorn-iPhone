@@ -188,13 +188,22 @@ final class Floater: NSObject {
         failed()
     }
 
-    func stop() { controller?.stopPictureInPicture() }
+    /// It is on its way back already, by its own key. Asked to close once more in the middle of it, the phone begins the flight again, larger, and the picture jumps.
+    private var leaving = Date.distantPast
+    func stop() {
+        guard Date().timeIntervalSince(leaving) > 3 else { return }
+        controller?.stopPictureInPicture()
+    }
     func refresh() { controller?.invalidatePlaybackState() }
 
     /// Back in the page: the picture of the page is there again, so this one steps aside.
     func hide() {
         place(-1)
-        if let s = shape { prime(s.0, s.1) }        // ready for the next time
+        // Ready for the next time. Not at once: the window may still be seen for a moment, and the black would flash in it.
+        Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if !on, !ready, let s = shape { prime(s.0, s.1) }
+        }
     }
 }
 
@@ -211,10 +220,11 @@ extension Floater: AVPictureInPictureControllerDelegate, AVPictureInPictureSampl
     nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         onMain { if !ready { giveUp() } }
     }
-    nonisolated func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) { onMain { closing() } }
+    nonisolated func pictureInPictureControllerWillStopPictureInPicture(_ c: AVPictureInPictureController) { onMain { leaving = Date(); closing() } }
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
         onMain {
             on = false
+            leaving = .distantPast
             ended()
         }
     }

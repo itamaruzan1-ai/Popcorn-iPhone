@@ -710,6 +710,8 @@ final class MPVEngine: PlayerEngine {
         tell?(.floating(false))
         if returning {
             returning = false
+            // The last scene that was seen in the window, not the one from when it began to close: no step back in time.
+            if covered, let i = floater.press.latest() { surface.curtain.image = UIImage(cgImage: i) }
             fill(filled, whole: whole)
             return look()
         }
@@ -750,7 +752,7 @@ final class MPVEngine: PlayerEngine {
         covered = false
         let mine = cover
         if held { held = false; tell?(.waiting(true)) }
-        UIView.animate(withDuration: 0.12) { self.surface.curtain.alpha = 0 } completion: { _ in
+        UIView.animate(withDuration: 0.22) { self.surface.curtain.alpha = 0 } completion: { _ in
             guard mine == self.cover else { return }
             self.surface.curtain.isHidden = true
             self.surface.curtain.image = nil
