@@ -83,6 +83,7 @@ struct HubIntro: View {
             if reduced && player != nil { finish() }
         }
         .onDisappear { player?.pause() }
+        .onAppear { Buzz.shared.warm() }
     }
 
     /// An iPad that lies down gets the wide film, as on a television, and not the middle of the phone's.
@@ -96,6 +97,7 @@ struct HubIntro: View {
         guard !finished else { return }
         finished = true
         player?.pause()
+        Buzz.shared.hush()
         done()
     }
 }
@@ -148,6 +150,10 @@ private struct IntroPlayback: View {
         .task {
             guard !Task.isCancelled else { return }
             player.play()
+            // Felt from the moment the picture really moves.
+            for _ in 0..<100 where player.currentTime().seconds < 0.01 { try? await Task.sleep(nanoseconds: 10_000_000); if Task.isCancelled { return } }
+            let name = (player.currentItem?.asset as? AVURLAsset)?.url.deletingPathExtension().lastPathComponent ?? ""
+            Buzz.shared.play(.intro(name), from: max(0.001, player.currentTime().seconds))
             // A failed local decoder must never block the service page.
             do { try await Task.sleep(for: .seconds(7)) } catch { return }
             if !Task.isCancelled { done() }
@@ -231,12 +237,12 @@ private struct DrawnHubIntro: View {
         .onTapGesture { finish() }
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityHidden(true)
-        .onChange(of: beat) { _, _ in Haptics.tap() }
         .task(id: still) {
             guard !finished else { return }
             image = HubMarks.shared.images[hub.id]
             layout = still ? LogoLayout() : LogoLayout(hub.id, image: image)
             start = Date()
+            if !still { Buzz.shared.play(.intro("")) }
             do {
                 if still {
                     try await Task.sleep(for: .seconds(duration))
