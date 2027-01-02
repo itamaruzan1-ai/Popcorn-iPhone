@@ -325,7 +325,7 @@ final class TVLink: ObservableObject {
 
     /// The film goes on here, from the same moment, and stops there.
     /// What the TV plays this moment, for the small remote.
-    struct Playing { let match: MediaMatch, episode: Episode?, at: Double, length: Double, paused: Bool, on: Bool, more: Bool }
+    struct Playing { let match: MediaMatch, episode: Episode?, at: Double, length: Double, paused: Bool, on: Bool, more: Bool, light: Int?, hue: Int? }
     enum Answer { case on(Playing), nothing, silent }
     /// A key of the small remote; an empty one only asks.
     func act(_ what: String, island: Bool = false) async -> Answer {
@@ -336,7 +336,7 @@ final class TVLink: ObservableObject {
             let a = try await ask("do", q, of: Device(id: name), wait: 5)
             guard let n = a["now"] as? [String: Any], let m = Self.match(n["t"]) else { return .nothing }
             return .on(Playing(match: m, episode: Self.episode(n), at: n["at"] as? Double ?? 0, length: n["l"] as? Double ?? 0, paused: n["paused"] as? Bool ?? false,
-                               on: n["on"] as? Bool ?? true, more: n["more"] as? Bool ?? false))
+                               on: n["on"] as? Bool ?? true, more: n["more"] as? Bool ?? false, light: n["light"] as? Int, hue: n["hue"] as? Int))
         } catch Trouble.other(_) { return .nothing } catch { return .silent }
     }
 

@@ -10,6 +10,8 @@ final class TVPlay: ObservableObject {
     @Published private(set) var playback: PlaybackPosition?
     @Published private(set) var more = false
     @Published private(set) var silent = false
+    @Published private(set) var light: Int?     // the light of the room: 0 off, 1 the TV, 2 the ceiling too. nil: an older Popcorn there
+    @Published private(set) var hue: Color?
     private var began = Date.distantPast        // when it was sent from here
     private var held = Date.distantPast         // a key was just pressed: an older answer doesn't turn it back
 
@@ -47,6 +49,9 @@ final class TVPlay: ObservableObject {
         match = n.match
         episode = n.episode
         more = n.more
+        if light != n.light { light = n.light }
+        let c = n.hue.map { Color(red: Double($0 >> 16 & 255) / 255, green: Double($0 >> 8 & 255) / 255, blue: Double($0 & 255) / 255) }
+        if hue != c { hue = c }
         guard n.on, n.length > 0 else { return }
         let new = PlaybackPosition(position: n.at, duration: n.length, playing: !n.paused)
         // Its own clock is as good as the answer, unless it jumped.
@@ -80,6 +85,12 @@ final class TVPlay: ObservableObject {
         playback?.date = Date()
         send("at:\(Int(to))")
     }
+    func glow(_ mode: Int) {
+        guard mode != light else { return }
+        light = mode
+        if mode == 0 { hue = nil }
+        send("light:\(mode)")
+    }
     func stop() { send("stop"); end() }
     private func send(_ what: String) {
         held = Date()
@@ -105,7 +116,7 @@ struct TVRemoteHost: ViewModifier {
         content.sheet(isPresented: $play.open) {
             TVRemotePage()
                 .environment(\.layoutDirection, .rightToLeft)
-                .presentationDetents([.height(400)])
+                .presentationDetents([.height(play.light == nil ? 400 : 484)])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.ultraThinMaterial)
                 .preferredColorScheme(.dark)
@@ -200,6 +211,45 @@ private struct RemoteKey: View {
     }
 }
 
+/// The light of the room, as in the player on the TV: off, behind the TV, or with the ceiling. What is on shines in the colour of the scene.
+private struct RoomLight: View {
+    let mode: Int
+    let hue: Color?
+    let choose: (Int) -> Void
+    private static let kinds = [("lightbulb.slash", "כבוי"), ("tv", "טלוויזיה"), ("lamp.ceiling", "וגם תקרה")]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Self.kinds.indices, id: \.self) { i in
+                let on = i == mode
+                Button { Haptics.click(); choose(i) } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: Self.kinds[i].0).font(.system(size: 15, weight: .semibold))
+                        Text(Self.kinds[i].1).font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(.white.opacity(on ? 1 : 0.6))
+                    .frame(maxWidth: .infinity).frame(height: 44)
+                    .background {
+                        if on {
+                            let c = i == 0 ? Color.white : hue ?? Color(red: 1, green: 0.71, blue: 0.4)
+                            Capsule().fill(c.opacity(i == 0 ? 0.2 : 0.42))
+                                .shadow(color: i == 0 ? .clear : c.opacity(0.55), radius: 9)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(TileStyle())
+                .accessibilityLabel("מצב אווירה: " + Self.kinds[i].1)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(.white.opacity(0.1)))
+        .animation(.easeInOut(duration: 0.3), value: mode)
+        .animation(.easeInOut(duration: 1.2), value: hue)
+    }
+}
+
 /// The remote for the film on the TV: what plays, the bar that is pulled, the keys and the sound. As in the remote app.
 struct TVRemotePage: View {
     @ObservedObject private var play = TVPlay.shared
@@ -232,6 +282,7 @@ struct TVRemotePage: View {
             }
             .background(Capsule().fill(.white.opacity(0.1)))
             .environment(\.layoutDirection, .leftToRight)
+            if let l = play.light { RoomLight(mode: l, hue: play.hue) { play.glow($0) }.transition(.opacity) }
             HStack(spacing: 10) {
                 Button(action: take) {
                     Group { if busy { ProgressView().tint(.black) } else { Label("להמשיך כאן", systemImage: Pad.on ? "ipad" : "iphone") } }
