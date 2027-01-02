@@ -58,6 +58,7 @@ private struct PlayerHost: ViewModifier {
             // While a source is being chosen the page it was asked from stays behind the list.
             .fullScreenCover(item: $center.request) { r in PlayerPage(request: r).presentationBackground { if !r.choose { Color.black } } }
             .sheet(isPresented: $center.settings) { SettingsPage() }
+            .modifier(DownloadHost())
             .modifier(TVRemoteHost())
             .alert("עוד אין תוספים", isPresented: Binding(get: { center.noAddons != nil }, set: { if !$0 { center.noAddons = nil } }), presenting: center.noAddons) { m in
                 Button("הוספת תוסף") { center.settings = true }
@@ -65,6 +66,23 @@ private struct PlayerHost: ViewModifier {
                 Button("ביטול", role: .cancel) {}
             } message: { _ in
                 Text("הנגן של פופקורן מקבל את הסרטונים מהתוספים שמוסיפים בהגדרות.")
+            }
+    }
+}
+
+/// Asks how good a download should be, says when it can't be, and puts the downloads in order.
+private struct DownloadHost: ViewModifier {
+    @ObservedObject private var store = Downloads.shared
+    @ObservedObject private var center = PlayerCenter.shared
+    @Environment(\.scenePhase) private var phase
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $store.asks) { DownloadSheet(ask: $0) }
+            .alert("ההורדה לא התחילה", isPresented: Binding(get: { store.remark != nil }, set: { if !$0 { store.remark = nil } })) { Button("הבנתי", role: .cancel) {} } message: { Text((store.remark ?? "") + ". אפשר לפנות מקום בהגדרות, תחת הורדות ואחסון.") }
+            .task(id: "\(phase == .active)|\(center.request == nil)") {
+                guard phase == .active, center.request == nil else { return }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if !Task.isCancelled { store.tidy() }
             }
     }
 }
@@ -1333,7 +1351,7 @@ private struct DevicesMenu: View {
         }
         Task {
             do {
-                try await TVLink.shared.play(model.match, episode: model.episode, at: model.clock.time + (model.mix?.later ?? 0), source: model.mix?.voice ?? model.source, on: d)
+                try await TVLink.shared.play(model.match, episode: model.episode, at: model.clock.time + (model.mix?.later ?? 0), source: (model.mix?.voice ?? model.source).flatMap { $0.isLocal ? nil : $0 }, on: d)
                 Haptics.strong()
                 done(true)
             } catch { busy = nil; trouble = error.localizedDescription }

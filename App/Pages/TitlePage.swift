@@ -147,6 +147,7 @@ struct TitlePage: View {
                 }
                 .disabled(busy)
                 MoreKey(match: match, size: 54)
+                if match.type != "series" { DownloadKey(match: match, size: 54, glass: true) }
                 if hasEpisodes {
                     Button {
                         Haptics.tick()

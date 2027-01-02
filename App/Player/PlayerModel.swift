@@ -179,7 +179,9 @@ final class PlayerModel: ObservableObject {
 
     // MARK: finding
 
-    private func open(choose: Bool, from: Double? = nil, given: Source? = nil) {
+    private func open(choose: Bool, from: Double? = nil, given sent: Source? = nil) {
+        // What is on the phone is played from there, unless another source was asked for.
+        let given = sent ?? (choose || (isTV && episode == nil) ? nil : Downloads.shared.source(match, episode))
         work?.cancel()
         patience?.cancel()
         doubting?.cancel()
@@ -229,21 +231,27 @@ final class PlayerModel: ObservableObject {
         if NetState.shared.mobile { Task { _ = await NetState.shared.measure(match.poster) } }      // so that the first choice already fits
         work = Task {
             guard AddonStore.shared.addons.contains(where: \.on) else {
+                if given?.isLocal == true { return seekWords() }
                 fault = .setup
                 stage = .trouble("עוד אין תוספים. מוסיפים אותם בהגדרות של פופקורן.")
                 return
             }
-            if isTV && episode == nil { episode = await start() }
+            if isTV && episode == nil {
+                episode = await start()
+                if !choose, given == nil, source == nil, let s = Downloads.shared.source(match, episode) { play(s, from: from, chosen: true) }
+            }
+            if source?.isLocal == true { seekWords() }
             async let facts: Void = about()
             let known = await number()
             await facts
             guard let imdb = known else {
+                if source?.isLocal == true { if let e = episode { next = Downloads.shared.after(match, e) }; return }       // no network, and none is needed
                 return await giveUp("לא הצלחתי לזהות את הכותר. כדאי לבדוק את החיבור.", .unknown, choose: choose)
             }
             root = [imdb.hasPrefix("tt") ? imdb : nil, match.tmdb.map { "tmdb:\($0)" }].compactMap { $0 }
             ids = numbers(episode)
             if let e = episode { Task { next = await after(e) } }
-            if given != nil, source == given { seekWords() }
+            if given != nil, source == given, given?.isLocal != true { seekWords() }
             unanswered = Set(AddonStore.shared.addons.filter { $0.on && $0.pick("stream", type: type, from: ids) != nil }.map(\.id))
             pending = unanswered.count
             if !choose { bePatient() }
@@ -475,7 +483,7 @@ final class PlayerModel: ObservableObject {
 
     /// The dubbed file plays, and meanwhile it is laid over the best other file of the same film. When they are the very same cut, the picture of that one takes over.
     private func seekPicture() {
-        guard Prefs.mix, mixing == nil, stage == .on, !paused, let d = source, d.facts.dub, !mixed, !unmixed.contains(d.id), length > 600, unanswered.isEmpty,
+        guard Prefs.mix, mixing == nil, stage == .on, !paused, let d = source, d.facts.dub, !d.isLocal, !mixed, !unmixed.contains(d.id), length > 600, unanswered.isEmpty,
               Date().timeIntervalSince(begun) > 8, clock.buffered - clock.time > 20, !NetState.shared.mobile, net == .fine, !floating else { return }
         unmixed.insert(d.id)
         let plan = Step.plan(AddonStore.shared.addons.filter(\.on).map { ($0.id, $0.kind) }, rule: .auto, israeli: israeli, tv: isTV, hand: nil)
@@ -886,9 +894,9 @@ final class PlayerModel: ObservableObject {
 
     private func seekWords() {
         words?.cancel()
-        guard let s = source, !ids.isEmpty else { return }
+        guard let s = source, !ids.isEmpty || s.isLocal else { return }
         words = Task {
-            let list = await AddonStore.shared.subtitles(type: type, ids: ids, for: s)
+            let list = s.isLocal && !s.subtitles.isEmpty ? s.subtitles : await AddonStore.shared.subtitles(type: type, ids: ids, for: s)
             guard !Task.isCancelled else { return }
             outer = outer.filter { $0.url.scheme == Self.made } + list
             asked = true

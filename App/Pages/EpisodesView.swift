@@ -106,6 +106,13 @@ struct EpisodesView: View {
     }
 
     private func row(_ e: Episode) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            line(e)
+            if e.aired, let title { DownloadKey(match: title, episode: e, size: 44).padding(.top, 13) }
+        }
+    }
+
+    private func line(_ e: Episode) -> some View {
         Button { play(e) } label: {
             VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 14) {

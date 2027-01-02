@@ -897,11 +897,13 @@ private struct DiscoverView: View {
                     if wide {
                         Hero(items: leaders, front: $front, above: above + 10, size: room, open: open, play: play).id("hero" + kind.rawValue)
                         begun
+                        DownloadShelf()
                         ten
                     } else {
                     Showcase(title: home ? (kind == .movie ? "10 הסרטים המובילים היום" : "10 הסדרות המובילות היום") : filter == .israeli && kind == .series ? "חמים עכשיו" : "\(filter.title) – המובילים",
                              items: leaders, front: $front, open: open, play: play)
                         .id("show" + filter.rawValue)
+                        if home { DownloadShelf() }
                     }
                     if home {
                         VStack(alignment: .leading, spacing: 12) {

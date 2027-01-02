@@ -16,6 +16,7 @@ enum Liked {
     static func mark(_ m: MediaMatch) -> Mark? { titles[m.id] }
 
     static func learn(_ m: MediaMatch, _ s: Source) {
+        guard !s.isLocal else { return }
         // The same one again says nothing new about what is liked in general.
         if titles[m.id]?.file != s.file {
             for k in traits.keys { traits[k]! *= 0.97 }              // what was long ago counts less

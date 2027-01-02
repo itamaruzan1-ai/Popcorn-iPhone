@@ -39,6 +39,7 @@ struct SettingsPage: View {
     @ObservedObject private var store = AddonStore.shared
     @ObservedObject private var link = TVLink.shared
     @ObservedObject private var gemini = Gemini.shared
+    @ObservedObject private var downloads = Downloads.shared
     @State private var style = SubtitleStyle.saved
     @AppStorage("subtitleLanguage") private var language = "he"
     @AppStorage("mostLines") private var most = 2160
@@ -64,7 +65,8 @@ struct SettingsPage: View {
                     }
                     group {
                         row("איכות ומקורות", "\(Self.lines(most)) · \(Self.lines(mobile))", "film.fill", (0.18, 0.56, 0.53)) { QualitySettings() }
-                        row("תוספים", addons, "puzzlepiece.extension.fill", (0.75, 0.48, 0.21), last: true) { AddonSettings() }
+                        row("תוספים", addons, "puzzlepiece.extension.fill", (0.75, 0.48, 0.21)) { AddonSettings() }
+                        row("הורדות ואחסון", downloads.used > 0 ? DownloadSheet.size(downloads.used) : "", "arrow.down.to.line", (0.24, 0.55, 0.36), last: true) { DownloadsPage() }
                     }
                     group {
                         if Buzz.possible { row("משוב ורטט", buzz ? "פעיל" : "כבוי", "iphone.radiowaves.left.and.right", (0.54, 0.36, 0.77)) { BuzzPage() } }

@@ -91,6 +91,9 @@ final class PopcornDelegate: NSObject, UIApplicationDelegate {
         UNUserNotificationCenter.current().delegate = AlertTaps.shared
         return true
     }
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession id: String, completionHandler: @escaping () -> Void) {
+        Downloads.shared.awake = completionHandler
+    }
     @MainActor static var turns: UIInterfaceOrientationMask = Pad.on ? .all : .portrait
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.turns }
 

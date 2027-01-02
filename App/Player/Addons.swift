@@ -51,6 +51,8 @@ struct Source: Identifiable, Equatable {
     var verdict = Naming.Verdict.right      // is it this film, this episode
 
     var bytes: Int64? { size ?? facts.bytes }
+    /// A download: it is on this phone only.
+    var isLocal: Bool { url.isFileURL }
     /// The line that names the file.
     var file: String {
         if let filename { return filename }

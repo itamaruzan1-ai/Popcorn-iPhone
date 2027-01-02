@@ -113,16 +113,20 @@ struct SeriesPage<Faces: View>: View {
         }
     }
 
+    private var last: Episode? { match.tmdb.flatMap { Episodes.last(show: $0) } }
+
+    /// Few keys. The rest is under the three points.
     private var votes: some View {
         let vote = taste.vote(for: match)
         func set(_ v: Taste.Vote) { withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { taste.set(vote == v ? nil : v, for: match) } }
         return HStack(alignment: .top, spacing: 0) {
             key(vote == .want ? "checkmark" : "plus", "הרשימה שלי") { if vote != .want { Haptics.saved() } else { Haptics.tick() }; set(.want) }
             key(vote == .liked ? "hand.thumbsup.fill" : "hand.thumbsup", "אהבתי") { if vote != .liked { Haptics.liked() } else { Haptics.tick() }; set(.liked) }
-            key(vote == .disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown", "לא בשבילי") { Haptics.tick(); set(.disliked) }
-            if let id = match.tmdb, let u = URL(string: "https://www.themoviedb.org/tv/\(id)") {
-                ShareLink(item: u, subject: Text(match.title), message: Text(match.title)) { face("paperplane", "שיתוף") }.buttonStyle(.plain)
+            VStack(spacing: 1) {
+                DownloadKey(match: match, episode: Downloads.shared[match, last] == nil ? nil : last, size: 35)
+                Text("הורדה").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.7))
             }
+            .frame(maxWidth: .infinity)
             VStack(spacing: 2) {
                 MoreKey(match: match, size: 34)
                 Text("עוד").font(.system(size: 11.5)).foregroundStyle(.white.opacity(0.7))

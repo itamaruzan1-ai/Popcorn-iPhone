@@ -27,7 +27,7 @@ final class Handoff: ObservableObject {
         Task {
             do {
                 // Straight to Popcorn on the TV.
-                try await TVLink.shared.play(m, episode: episode, at: at > 20 ? at : nil, source: source, words: words, delay: delay)
+                try await TVLink.shared.play(m, episode: episode, at: at > 20 ? at : nil, source: source?.isLocal == true ? nil : source, words: words, delay: delay)
                 RecentTitles.shared.add(m)
                 if let e = episode, let id = m.tmdb { Episodes.remember(show: id, season: e.season, number: e.number) }
                 done?(true)
@@ -189,6 +189,9 @@ struct MoreKey: View {
                 Button { PlayerCenter.shared.play(match, episode: last, at: 0) } label: { Label("התחל מהתחלה", systemImage: "arrow.counterclockwise") }
             }
             Button { PlayerCenter.shared.play(match, choose: true) } label: { Label("בחירת מקור", systemImage: "list.bullet.rectangle") }
+            if match.type == "series" || Downloads.shared[match, nil] == nil {
+                Button { Downloads.shared.asks = .init(match: match, episode: nil) } label: { Label("הורדה לטלפון", systemImage: "arrow.down.to.line") }
+            }
             Picker(selection: Binding(get: { rules[match] }, set: { rules[match] = $0 })) {
                 ForEach(SourceRule.allCases, id: \.self) { Text($0.name).tag($0) }
             } label: { Label("מקור מועדף", systemImage: "star") }
@@ -260,6 +263,11 @@ struct EpisodeMenu: View {
 
     var body: some View {
         Button { PlayerCenter.shared.play(match, episode: episode, choose: true) } label: { Label("בחירת מקור", systemImage: "list.bullet.rectangle") }
+        if let i = Downloads.shared[match, episode] {
+            Button(role: .destructive) { Downloads.shared.remove(i.id) } label: { Label(i.state == .ready ? "מחיקה מהטלפון" : "ביטול ההורדה", systemImage: "trash") }
+        } else {
+            Button { Downloads.shared.asks = .init(match: match, episode: episode) } label: { Label("הורדה לטלפון", systemImage: "arrow.down.to.line") }
+        }
         Button { Handoff.shared.toTV(match, episode: episode) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
     }
 }
