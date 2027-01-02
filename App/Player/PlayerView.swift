@@ -558,7 +558,8 @@ struct PlayerPage: View {
             let v = min(4, max(0.5, 2 + (by.x / 45).rounded() * 0.25))
             if v != model.rate { Buzz.shared.play(.notch(0.4)); model.rate = v }
         case .pinch(let on):
-            if model.filled != on { Buzz.shared.play(.notch(0.7)); model.filled = on; model.say(on ? "ממלא את המסך" : "התמונה המלאה") }
+            let to = min(2, max(0, model.size + (on ? 1 : -1)))
+            if to != model.size { Buzz.shared.play(.notch(0.7)); model.size = to; model.say(["התמונה המלאה", "ממלא את המסך", "בלי פסים שחורים"][to]) }
         case .drag(let from, let by, let first): drag(from, by, first, size)
         default: break
         }
@@ -710,7 +711,7 @@ struct PlayerPage: View {
                     if model.stage == .on {
                         HStack(spacing: 0) {
                             bare("airplayvideo", "העברה למכשיר אחר") { sheet = .devices }
-                            bare(model.filled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.filled.toggle() }
+                            bare(model.size > 1 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", "גודל התמונה") { model.size = (model.size + 1) % 3; model.say(["התמונה המלאה", "ממלא את המסך", "בלי פסים שחורים"][model.size]) }
                             if model.engine?.floats == true { bare("pip.enter", "חלון צף") { model.float() } }
                         }
                         .padding(.horizontal, 5).plateKey(Capsule())

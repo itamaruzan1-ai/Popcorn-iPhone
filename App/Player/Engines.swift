@@ -64,11 +64,29 @@ protocol PlayerEngine: AnyObject {
     func seek(_ t: Double)
     func speed(_ v: Double)
     func pick(_ t: Track?, kind: Track.Kind)
-    func fill(_ on: Bool)
+    func fill(_ on: Bool, whole: Bool)          // whole: also over the black that is part of the film itself
     func subtitles(_ s: SubtitleStyle, delay: Double)
     func float()
     func patient(_ seconds: Double)             // how much it collects, once it ran out, before it goes on
     func stop()
+}
+
+/// Many films are stored with black above and below, and filling the screen leaves that black in place. How much larger the picture has to be so that
+/// nothing of it is seen.
+enum Whole {
+    /// The black of each side, in shares of the picture. Where it isn't known, a wide picture is taken for the usual wide film inside it.
+    static func usual(_ size: CGSize) -> CGSize {
+        let a = size.width / max(1, size.height)
+        return a > 1.6 && a < 2 ? CGSize(width: 0, height: (1 - a / 2.39) / 2) : .zero
+    }
+    static func zoom(_ size: CGSize, black: CGSize, room: CGSize) -> CGFloat {
+        guard size.width > 1, size.height > 1, room.width > 1, room.height > 1 else { return 1 }
+        let k = max(room.width / size.width, room.height / size.height)
+        let w = size.width * k * (1 - 2 * black.width), h = size.height * k * (1 - 2 * black.height)
+        // A hair more, so that no soft edge of the black stays.
+        let z = max(room.width / w, room.height / h)
+        return z > 1.002 ? min(1.8, z * 1.006) : 1
+    }
 }
 
 // MARK: - Apple
@@ -76,8 +94,22 @@ protocol PlayerEngine: AnyObject {
 @MainActor
 final class AppleEngine: NSObject, PlayerEngine {
     private final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var player: AVPlayerLayer { layer as! AVPlayerLayer }
+        let player = AVPlayerLayer()
+        var zoom: () -> CGFloat = { 1 }
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            clipsToBounds = true
+            layer.addSublayer(player)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let z = zoom()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            player.frame = bounds.insetBy(dx: -bounds.width * (z - 1) / 2, dy: -bounds.height * (z - 1) / 2)
+            CATransaction.commit()
+        }
     }
     private let surface = Surface()
     private let player = AVPlayer()
@@ -99,6 +131,10 @@ final class AppleEngine: NSObject, PlayerEngine {
         surface.backgroundColor = .black
         surface.player.player = player
         surface.player.videoGravity = .resizeAspect
+        surface.zoom = { [weak self] in
+            guard let self, whole, let s = player.currentItem?.presentationSize else { return 1 }
+            return Whole.zoom(s, black: Whole.usual(s), room: surface.bounds.size)
+        }
         player.allowsExternalPlayback = true
         pip = AVPictureInPictureController(playerLayer: surface.player)
         pip?.canStartPictureInPictureAutomaticallyFromInline = true
@@ -171,7 +207,12 @@ final class AppleEngine: NSObject, PlayerEngine {
         let o = t.flatMap { Int($0.id) }.flatMap { g.options.indices.contains($0) ? g.options[$0] : nil }
         if o != nil || kind == .subtitle { player.currentItem?.select(o, in: g) }
     }
-    func fill(_ on: Bool) { surface.player.videoGravity = on ? .resizeAspectFill : .resizeAspect }
+    private var whole = false
+    func fill(_ on: Bool, whole: Bool) {
+        self.whole = on && whole
+        surface.player.videoGravity = on ? .resizeAspectFill : .resizeAspect
+        surface.setNeedsLayout()
+    }
     func subtitles(_ s: SubtitleStyle, delay: Double) {}
     func patient(_ s: Double) { player.currentItem?.preferredForwardBufferDuration = s > 5 ? s * 3 : 0 }
     func float() { if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() } else { pip?.startPictureInPicture() } }
@@ -458,6 +499,7 @@ private final class MPVCore: @unchecked Sendable {
                 guard self.press.attach(m, s) else { return then(false) }
                 self.apart = true
                 mpv_set_property_string(m, "panscan", "0")
+                mpv_set_property_string(m, "video-zoom", "0")
                 mpv_set_property_string(m, "hwdec", "videotoolbox-copy")
                 if let filter, mpv_set_property_string(m, "vf", filter) < 0 { mpv_set_property_string(m, "vf", "") }
                 mpv_set_property_string(m, "vo", "libmpv")
@@ -560,19 +602,20 @@ final class MPVEngine: PlayerEngine {
     var tell: ((EngineEvent) -> Void)?
     var floats: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
     private let floater = Floater()
-    private var style = SubtitleStyle(), delay = 0.0, filled = false, bright = false
+    private var style = SubtitleStyle(), delay = 0.0, filled = false, whole = false, bright = false
+    private var blacks: [CGFloat] = [], zoom: CGFloat = 1
     private var now = (time: 0.0, length: 0.0, paused: false)
     private var primed = Date.distantPast, asked = Date.distantPast, checked = Date.distantPast
     private var away = false                    // the window was closed while the app was behind
 
     init() {
         core = MPVCore(surface.video, floater.press) { [weak self] e in Task { @MainActor in self?.heard(e) } }
-        surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)); self?.look() }
+        surface.resized = { [weak self] s in self?.core?.resized(Int(s.width)); self?.look(); self?.enlarge() }
         surface.over = floater.layer
         surface.mat = floater.mat
         surface.layer.addSublayer(floater.mat)
         surface.layer.addSublayer(floater.layer)
-        surface.spot = { [weak self] room in self.map { $0.floater.spot(in: room, filled: $0.filled) } ?? room }
+        surface.spot = { [weak self] room in self.map { $0.floater.spot(in: room, filled: $0.filled, zoom: $0.zoom) } ?? room }
         floater.shaped = { [weak self] in self?.surface.settle() }
         floater.state = { [weak self] in self?.now ?? (0, 0, true) }
         floater.play = { [weak self] on in if on { self?.play() } else { self?.pause() } }
@@ -606,6 +649,8 @@ final class MPVEngine: PlayerEngine {
             }
             if Date().timeIntervalSince(checked) > 1.5, UIApplication.shared.applicationState == .active {
                 checked = Date()
+                learn()
+                enlarge()
                 surface.settle()
                 if floater.wake() { floater.retire(); tell?(.floating(false)); back() } else if primed != .distantPast { floater.check() }
             }
@@ -623,7 +668,7 @@ final class MPVEngine: PlayerEngine {
     func float() {
         if floater.on { return floater.stop() }
         surface.settle()
-        floater.still(surface, filled: filled)
+        floater.still(surface, filled: filled, zoom: zoom)
         floater.begin()
         small()
     }
@@ -634,7 +679,7 @@ final class MPVEngine: PlayerEngine {
             if floater.wake() { tell?(.floating(false)) }
             guard !floater.on, !floater.ready, !now.paused, now.length > 0, floats else { return }
             surface.settle()
-            floater.still(surface, filled: filled)
+            floater.still(surface, filled: filled, zoom: zoom)
             floater.standBy()
             small()
         } else if floater.ready {
@@ -665,7 +710,7 @@ final class MPVEngine: PlayerEngine {
         tell?(.floating(false))
         if returning {
             returning = false
-            fill(filled)
+            fill(filled, whole: whole)
             return look()
         }
         guard UIApplication.shared.applicationState != .background else {
@@ -718,7 +763,7 @@ final class MPVEngine: PlayerEngine {
         bright = false
         core?.frames(false) { _ in }
         look()
-        fill(filled)
+        fill(filled, whole: whole)
         core?.comeBack(Int(surface.video.drawableSize.width))
         Task {
             // Until the page really has its picture again, and the window has landed.
@@ -763,6 +808,7 @@ final class MPVEngine: PlayerEngine {
     func load(_ url: URL, headers: [String: String], at: Double, voice: (url: URL, later: Double)?) {
         primed = .distantPast
         floater.press.forget()
+        blacks = []
         core?.command(["change-list", "audio-files", "clr", ""])
         if let voice { core?.command(["change-list", "audio-files", "append", voice.url.absoluteString]) }
         core?.set("audio-delay", String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), -(voice?.later ?? 0)))
@@ -775,7 +821,49 @@ final class MPVEngine: PlayerEngine {
     private var pace = 1.0, told = Date.distantPast
     func speed(_ v: Double) { pace = v; core?.set("speed", "\(v)") }
     func pick(_ t: Track?, kind: Track.Kind) { core?.set(kind == .audio ? "aid" : "sid", t?.id ?? "no") }
-    func fill(_ on: Bool) { filled = on; if !floater.on { core?.set("panscan", on ? "1.0" : "0.0") } }
+    func fill(_ on: Bool, whole: Bool) {
+        if on, whole, !self.whole { filled = on; learn() }
+        filled = on
+        self.whole = on && whole
+        if !floater.on { core?.set("panscan", on ? "1.0" : "0.0") }
+        enlarge(true)
+    }
+    private func enlarge(_ sure: Bool = false) {
+        var z: CGFloat = 1
+        if whole, let s = floater.shape {
+            let size = CGSize(width: s.0, height: s.1), part = floater.press.part()
+            var black = Whole.usual(size)
+            if !blacks.isEmpty { black.height = blacks.sorted()[blacks.count / 2] } else if part.minY > 0 || part.minX > 0 { black = CGSize(width: part.minX, height: part.minY) }
+            z = Whole.zoom(size, black: black, room: surface.bounds.size)
+        }
+        guard sure || abs(z - zoom) > 0.002 else { return }
+        zoom = z
+        if !floater.on { core?.set("video-zoom", String(format: "%.4f", log2(Double(z)))) }
+    }
+    /// How much black the film itself has above and below: seen in a few bright scenes, while the picture fills the screen.
+    private func learn() {
+        guard filled, !whole, blacks.count < 5, !floater.on, !floater.ready, let s = floater.shape, surface.bounds.width > 1, surface.bounds.height > 1 else { return }
+        let room = surface.bounds.size, k = max(room.width / CGFloat(s.0), room.height / CGFloat(s.1)), tall = CGFloat(s.1) * k
+        let w = 48, h = 400
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        f.opaque = true
+        f.preferredRange = .standard
+        let i = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: f).image { _ in surface.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false) }
+        guard let c = i.cgImage, let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        ctx.draw(c, in: CGRect(x: 0, y: 0, width: w, height: h))
+        func lit(_ y: Int) -> Bool {
+            var n = 0
+            for x in 0..<w { let p = (y * w + x) * 4; if Int(px[p]) + Int(px[p + 1]) + Int(px[p + 2]) > 66 { n += 1 } }
+            return n > 2
+        }
+        guard let top = (0..<h / 4).first(where: lit), let low = (0..<h / 4).first(where: { lit(h - 1 - $0) }) else { return }      // a dark scene says nothing
+        // The same on both sides, or it is part of the scene.
+        guard abs(top - low) <= 4 else { return }
+        let seen = CGFloat(max(top, low)) / CGFloat(h) * room.height, hidden = (tall - room.height) / 2
+        blacks.append(min(0.2, max(0, (hidden + seen) / tall)))
+    }
     func subtitles(_ s: SubtitleStyle, delay: Double) {
         style = s
         self.delay = delay

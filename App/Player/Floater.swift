@@ -93,17 +93,17 @@ final class Floater: NSObject {
         press.black(width, height)
         controller?.invalidatePlaybackState()
     }
-    private var shape: (Int, Int)?
+    private(set) var shape: (Int, Int)?
     /// The place of the film may be another one now.
     var shaped: () -> Void = {}
 
     /// The scene of this very moment takes the place of the black, so that the window opens with the film in it and not empty.
-    func still(_ page: UIView, filled: Bool) {
+    func still(_ page: UIView, filled: Bool, zoom: CGFloat = 1) {
         guard !on, let s = shape, page.bounds.width > 1 else { return }
         let all = CGSize(width: s.0, height: s.1), room = page.bounds
         var r = AVMakeRect(aspectRatio: all, insideRect: room)
         if filled {
-            let k = max(room.width / r.width, room.height / r.height)
+            let k = max(room.width / r.width, room.height / r.height) * zoom
             r = CGRect(x: room.midX - r.width * k / 2, y: room.midY - r.height * k / 2, width: r.width * k, height: r.height * k)
         }
         let cut = press.rim(s.0, s.1), k = all.width / r.width
@@ -130,10 +130,10 @@ final class Floater: NSObject {
 
     /// Where the film itself is in the page, without its black. The window flies out of this place and back into it. When it was the whole page, the
     /// phone filled what was left of it with the film, large and blurred, until the window was gone.
-    func spot(in room: CGRect, filled: Bool) -> CGRect {
+    func spot(in room: CGRect, filled: Bool, zoom: CGFloat = 1) -> CGRect {
         guard let s = shape, s.0 > 1, s.1 > 1, room.width > 1, room.height > 1 else { return room }
         var r = AVMakeRect(aspectRatio: CGSize(width: s.0, height: s.1), insideRect: room)
-        if filled { let k = max(room.width / r.width, room.height / r.height); r = CGRect(x: room.midX - r.width * k / 2, y: room.midY - r.height * k / 2, width: r.width * k, height: r.height * k) }
+        if filled { let k = max(room.width / r.width, room.height / r.height) * zoom; r = CGRect(x: room.midX - r.width * k / 2, y: room.midY - r.height * k / 2, width: r.width * k, height: r.height * k) }
         let u = press.part()
         return CGRect(x: r.minX + u.minX * r.width, y: r.minY + u.minY * r.height, width: r.width * u.width, height: r.height * u.height)
     }

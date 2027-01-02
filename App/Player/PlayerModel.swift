@@ -74,7 +74,8 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var upNext: Int?        // seconds until the next episode begins, near the end of this one
     private var stays = false                       // "not now": it ends here
     @Published var closing = false
-    @Published var filled = false { didSet { engine?.fill(filled) } }
+    /// 0 the whole picture, 1 fills the screen, 2 also over the black that is part of the film.
+    @Published var size = 0 { didSet { engine?.fill(size > 0, whole: size > 1) } }
     @Published var rate = 1.0 { didSet { engine?.speed(rate); tellPhone() } }
     @Published private(set) var floating = false
     @Published private(set) var standing = false        // the app is being left: the words are already in the small frames
@@ -884,7 +885,7 @@ final class PlayerModel: ObservableObject {
         } else { engine?.load(s.url, headers: s.headers, at: at) }
         engine?.speed(rate)
         engine?.patient(net == .weak ? 25 : 4)
-        engine?.fill(filled)
+        engine?.fill(size > 0, whole: size > 1)
         engine?.subtitles(style, delay: delay)
         watchOver(30)
         seekWords()
