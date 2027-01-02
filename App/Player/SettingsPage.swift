@@ -152,6 +152,7 @@ private struct HomeSettings: View {
     @AppStorage(HomeLook.key) private var look = HomeLook.full
     @AppStorage(TeaserStage.key) private var trailers = true
     @AppStorage(MoodLight.key) private var mood = true
+    @AppStorage(PosterSize.names) private var names = false
     @AppStorage("noFarEast") private var far = true
     @AppStorage(SeriesLook.key) private var series = SeriesLook.classic
     var body: some View {
@@ -164,6 +165,7 @@ private struct HomeSettings: View {
                 Picker("עמוד סדרה", selection: $series) { ForEach(SeriesLook.allCases) { Text($0.name).tag($0) } }.pickerStyle(.segmented)
             } header: { Text("עמוד סדרה") } footer: { Text(series == .open ? "הטריילר למעלה, והפרקים עם התקציר שלהם מיד מתחת לפרטים." : "הפרקים נפתחים בלחיצה על הכפתור \"פרקים\".") }
             Section { Toggle("בלי אנימה וסדרות מהמזרח הרחוק", isOn: $far) } footer: { Text("להיטים עולמיים נשארים. אנימה מופיעה רק בעמוד הז׳אנר שלה, ובחיפוש הכול נמצא. הדפים מתעדכנים בפעם הבאה שהרשימות נטענות.") }
+            Section { Toggle("שמות מתחת לפוסטרים", isOn: $names) } footer: { Text("כבוי: המדפים נקיים, רק הפוסטרים.") }
             Section { Toggle("אווירה בעמודי הז׳אנרים", isOn: $mood) } footer: { Text("גוון עדין אחר לכל ז׳אנר. כבוי: הרקע הרגיל.") }
             Section { Toggle("טריילרים שמתנגנים לבד", isOn: $trailers) } footer: { Text("במדף החדשים ובעמוד סדרה. הם מתחילים בלי קול, ומשתמשים באינטרנט.") }
         }

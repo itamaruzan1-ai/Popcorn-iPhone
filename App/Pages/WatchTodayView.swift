@@ -536,6 +536,7 @@ private struct PosterTile: View {
     let open: () -> Void
     let play: () -> Void
     @ObservedObject private var taste = Taste.shared
+    @AppStorage(PosterSize.names) private var names = false
 
     /// "!" at the end of a Hebrew title must not jump to its beginning.
     private static func sided(_ s: String) -> String {
@@ -552,16 +553,17 @@ private struct PosterTile: View {
                     .overlay(alignment: .bottom) { NewLabel(id: match.id, size: 11, text: label) }
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .spot(spot)
-                VStack(alignment: .leading, spacing: 1) {
+                if names || caption != nil { VStack(alignment: .leading, spacing: 1) {
                     Text(Self.sided(match.title)).font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                     if let caption { Text(caption).font(.caption2).foregroundStyle(.white.opacity(0.5)) }
-                }
+                } }
             }
             .frame(width: width)
             .opacity(vote == .disliked ? 0.35 : 1)          // where it stays, as in the search
         }
         .task(id: match.id) { await Turn.shared.learn(match) }
         .buttonStyle(TileStyle())
+        .accessibilityLabel([match.title, label].compactMap { $0 }.joined(separator: ", "))
         .contextMenu {
             Button(action: play) { Label("הפעלה", systemImage: "play.fill") }
             Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
@@ -591,6 +593,7 @@ private struct RailRow: View {
     var drop: ((MediaMatch?) -> Void)?          // one title off the shelf, or all of them
     let open: (MediaMatch, String) -> Void
     let play: (MediaMatch) -> Void
+    @AppStorage(PosterSize.names) private var names = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -613,7 +616,7 @@ private struct RailRow: View {
             }
             .padding(.horizontal, 20)
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 12) {
+                LazyHStack(alignment: .top, spacing: 8) {
                     ForEach(items) { m in
                         numbered(m)
                             .scrollTransition(axis: .horizontal) { v, phase in
@@ -624,20 +627,20 @@ private struct RailRow: View {
                 .padding(.horizontal, 20)
             }
             .scrollIndicators(.hidden)
-            .frame(height: Pad.size(174) + 32)
+            .frame(height: PosterSize.height + (names ? 32 : 8))
         }
         .task(id: items.first?.id) { Self.ahead(items.prefix(14)) }
         .task(id: places) { await Novelty.shared.look(items.filter { places[$0.id] != nil }) }
     }
 
     /// The posters of a shelf before it is on the screen.
-    static func ahead(_ l: some Sequence<MediaMatch>) { Pictures.shared.ahead(l.compactMap { Poster.address($0.poster, Pad.size(116)) }) }
+    static func ahead(_ l: some Sequence<MediaMatch>) { Pictures.shared.ahead(l.compactMap { Poster.address($0.poster, PosterSize.width) }) }
 
     @ViewBuilder private func numbered(_ m: MediaMatch) -> some View {
         if let place = places[m.id] {
             HStack(alignment: .top, spacing: -18) {          // a little of the digit is behind the poster
                 tile(m).zIndex(1)
-                OutlineNumber(number: place, height: Pad.size(112)).padding(.top, Pad.size(58))
+                OutlineNumber(number: place, height: PosterSize.height * 0.644).padding(.top, PosterSize.height / 3)
             }
         } else {
             tile(m)
@@ -646,7 +649,7 @@ private struct RailRow: View {
 
     private func tile(_ one: MediaMatch) -> some View {
         let m = Turn.of(one)
-        return PosterTile(match: m, spot: id + m.id, width: Pad.size(116), label: labels[m.id], drop: drop.map { d in { d(m) } }, open: { open(m, id + m.id) }, play: { play(m) })
+        return PosterTile(match: m, spot: id + m.id, width: PosterSize.width, label: labels[m.id], drop: drop.map { d in { d(m) } }, open: { open(m, id + m.id) }, play: { play(m) })
     }
 }
 
@@ -939,7 +942,7 @@ private struct DiscoverView: View {
                         ForEach(0..<2, id: \.self) { _ in
                             VStack(alignment: .leading, spacing: 12) {
                                 Shimmer().frame(width: 120, height: 18)
-                                HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: Pad.size(116), height: Pad.size(174)) } }
+                                HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: PosterSize.width, height: PosterSize.height) } }
                             }
                             .padding(.horizontal, 20)
                         }
@@ -1130,7 +1133,7 @@ private struct DiscoverView: View {
             ForEach(0..<2, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 12) {
                     Shimmer().frame(width: 120, height: 18)
-                    HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: Pad.size(116), height: Pad.size(174)) } }
+                    HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: PosterSize.width, height: PosterSize.height) } }
                 }
                 .padding(.horizontal, 20)
             }
@@ -1138,8 +1141,8 @@ private struct DiscoverView: View {
         if taste.loadingPersonal {
             VStack(alignment: .leading, spacing: 12) {
                 Label("נראה לנו שאלה יקלעו לטעמך", systemImage: "hand.thumbsup.fill").font(.title3.bold())
-                HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: Pad.size(116), height: Pad.size(174)) } }
-                    .frame(height: Pad.size(174) + 20, alignment: .top)
+                HStack(spacing: 12) { ForEach(0..<3, id: \.self) { _ in Shimmer(corner: 12).frame(width: PosterSize.width, height: PosterSize.height) } }
+                    .frame(height: PosterSize.height + 20, alignment: .top)
             }
             .padding(.horizontal, 20)
         }

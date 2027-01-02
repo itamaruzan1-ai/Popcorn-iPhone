@@ -22,20 +22,49 @@ struct TrailerShelf: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title3.bold()).padding(.horizontal, 20)
             if Pad.on { wide } else if let now {
-                TeaserStage(match: now.match, picture: Self.wide(now.id) ?? novelty.news[now.id]?.backdrop, live: seen && flying == nil) { next(after: now.id) }
-                    .frame(maxWidth: Pad.on ? 820 : .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: Pad.on ? 18 : 0, style: .continuous))
-                    .onTapGesture { open(now.match, id + now.id) }
-                    .onGeometryChange(for: Bool.self) { g in
-                        let f = g.frame(in: .global), h = UIScreen.main.bounds.height
-                        return f.minY > 20 && f.maxY < h - 40
-                    } action: { seen = $0 }
-                    .padding(.horizontal, Pad.on ? 20 : 0)
+                stage
                 about(now).padding(.horizontal, 20)
             }
             if !Pad.on { strip }
         }
         .task(id: items.map(\.id)) { for i in items.prefix(12) { await novelty.ask(i.match); await Turn.shared.learn(i.match); if Task.isCancelled { return } } }
+    }
+
+    /// The large picture is moved with the finger too, and the cards under it go along.
+    private var stage: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(items.reversed()) { i in
+                    scene(i)
+                        .containerRelativeFrame(.horizontal)
+                        .clipped()
+                        .contentShape(Rectangle())
+                        .onTapGesture { open(i.match, id + i.id) }
+                        .environment(\.layoutDirection, .rightToLeft)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: follow(0), anchor: .center)
+        .defaultScrollAnchor(.trailing)
+        .scrollIndicators(.hidden)
+        .onScrollPhaseChange { _, p in hands[0] = p == .tracking || p == .interacting || p == .decelerating }
+        .environment(\.layoutDirection, .leftToRight)
+        .aspectRatio(16 / 9, contentMode: .fit)
+        .onGeometryChange(for: Bool.self) { g in
+            let f = g.frame(in: .global), h = UIScreen.main.bounds.height
+            return f.minY > 20 && f.maxY < h - 40
+        } action: { seen = $0 }
+    }
+
+    /// Two rows show the same place. Only the one under the finger says where it is; the other follows.
+    @State private var hands = [false, false]
+    private func follow(_ row: Int) -> Binding<String?> {
+        Binding(get: { front }, set: { v in
+            guard hands[row], let v, v != front else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { front = v }
+        })
     }
 
     /// On the iPad the trailer plays inside a card of the row. When it is over the next card comes to its place.
@@ -155,7 +184,8 @@ struct TrailerShelf: View {
             .contentMargins(.leading, max(0, g.size.width - Self.card.width - 20), for: .scrollContent)
             .contentMargins(.trailing, 20, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $front, anchor: .center)
+            .scrollPosition(id: follow(1), anchor: .center)
+            .onScrollPhaseChange { _, p in hands[1] = p == .tracking || p == .interacting || p == .decelerating }
             .defaultScrollAnchor(.trailing)
             .scrollIndicators(.hidden)
             .scrollClipDisabled()
@@ -413,4 +443,12 @@ struct EpisodeShelf: View {
             .buttonStyle(.plain)
         }
     }
+}
+
+/// The posters of the shelves. On the phone a little narrower, so that more of them stand in a row.
+@MainActor
+enum PosterSize {
+    static let names = "posterNames"           // the name under each
+    static let width = Pad.on ? Pad.size(116) : 106
+    static let height = Pad.on ? Pad.size(174) : 159
 }
