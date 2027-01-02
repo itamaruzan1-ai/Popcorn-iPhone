@@ -556,6 +556,7 @@ private struct PosterTile: View {
             .frame(width: width)
             .opacity(vote == .disliked ? 0.35 : 1)          // where it stays, as in the search
         }
+        .task(id: match.id) { await Turn.shared.learn(match) }
         .buttonStyle(TileStyle())
         .contextMenu {
             Button(action: play) { Label("הפעלה", systemImage: "play.fill") }
@@ -637,8 +638,9 @@ private struct RailRow: View {
         }
     }
 
-    private func tile(_ m: MediaMatch) -> some View {
-        PosterTile(match: m, spot: id + m.id, width: Pad.size(116), label: labels[m.id], drop: drop.map { d in { d(m) } }, open: { open(m, id + m.id) }, play: { play(m) })
+    private func tile(_ one: MediaMatch) -> some View {
+        let m = Turn.of(one)
+        return PosterTile(match: m, spot: id + m.id, width: Pad.size(116), label: labels[m.id], drop: drop.map { d in { d(m) } }, open: { open(m, id + m.id) }, play: { play(m) })
     }
 }
 
@@ -1186,8 +1188,9 @@ private struct DiscoverView: View {
         RailRow(id: id, title: title, items: items, logo: logo, badge: badge, symbol: symbol, places: places, open: open, play: play)
     }
 
-    private func tile(_ m: MediaMatch, in rail: String, width: CGFloat?) -> some View {
-        PosterTile(match: m, spot: rail + m.id, width: width, open: { open(m, rail + m.id) }, play: { play(m) })
+    private func tile(_ one: MediaMatch, in rail: String, width: CGFloat?) -> some View {
+        let m = Turn.of(one)
+        return PosterTile(match: m, spot: rail + m.id, width: width, open: { open(m, rail + m.id) }, play: { play(m) })
     }
 }
 
@@ -1272,10 +1275,11 @@ private struct Showcase: View {
     }
 
     private func card(_ c: Candidate, place: Int) -> some View {
-        Button { open(c.match, "show" + c.id) } label: {
+        let m = Turn.of(c.match)
+        return Button { open(m, "show" + c.id) } label: {
             Color(white: 0.13)
                 .frame(width: width, height: width * 1.5)
-                .overlay { Poster(url: c.match.poster, points: width) }
+                .overlay { Poster(url: m.poster, points: width) }
                 .overlay(alignment: .bottom) { NewLabel(id: c.id, size: 14) }
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.white.opacity(0.14)))

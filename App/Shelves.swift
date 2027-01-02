@@ -16,12 +16,13 @@ struct TrailerShelf: View {
 
     private var now: WideRow.Item? { items.first { $0.id == front } ?? items.first }
     private static let card = CGSize(width: Pad.size(150), height: Pad.size(84))
+    private static func wide(_ id: String) -> URL? { Turn.shared.wide(id).flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title3.bold()).padding(.horizontal, 20)
             if let now {
-                TeaserStage(match: now.match, picture: novelty.news[now.id]?.backdrop, live: seen && flying == nil) { next(after: now.id) }
+                TeaserStage(match: now.match, picture: Self.wide(now.id) ?? novelty.news[now.id]?.backdrop, live: seen && flying == nil) { next(after: now.id) }
                     .frame(maxWidth: Pad.on ? 820 : .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: Pad.on ? 18 : 0, style: .continuous))
                     .onTapGesture { open(now.match, id + now.id) }
@@ -34,7 +35,7 @@ struct TrailerShelf: View {
             }
             strip
         }
-        .task(id: items.map(\.id)) { for i in items.prefix(12) { await novelty.ask(i.match); if Task.isCancelled { return } } }
+        .task(id: items.map(\.id)) { for i in items.prefix(12) { await novelty.ask(i.match); await Turn.shared.learn(i.match); if Task.isCancelled { return } } }
     }
 
     private func next(after id: String) {
@@ -94,7 +95,7 @@ struct TrailerShelf: View {
         } label: {
             Color(white: 0.13)
                 .frame(width: Self.card.width, height: Self.card.height)
-                .overlay { Poster(url: novelty.news[i.id]?.backdrop ?? i.match.poster, points: Self.card.width) }
+                .overlay { Poster(url: Self.wide(i.id) ?? novelty.news[i.id]?.backdrop ?? i.match.poster, points: Self.card.width) }
                 .overlay { LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom) }
                 .overlay(alignment: .bottomTrailing) { NameArt(match: i.match, size: CGSize(width: 92, height: 32), words: 12.5).padding(8) }
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -185,7 +186,7 @@ private struct TallCard: View {
 
     var body: some View {
         // Where there is none without words, the poster itself, and then nothing is written over it.
-        let a = art.arts[match.id], clean = a?.clean.flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") }
+        let a = art.arts[match.id], clean = (Turn.shared.clean(match.id) ?? a?.clean).flatMap { URL(string: "https://image.tmdb.org/t/p/w780\($0)") }
         Button(action: open) {
             Color(white: 0.13)
                 .frame(width: TallRow.size.width, height: TallRow.size.height)

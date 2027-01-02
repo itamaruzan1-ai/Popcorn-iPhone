@@ -24,7 +24,7 @@ final class HeroArt: ObservableObject {
     init() { arts = UserDefaults.standard.data(forKey: "heroArt").flatMap { try? JSONDecoder().decode([String: Art].self, from: $0) } ?? [:] }
 
     func ask(_ m: MediaMatch) async {
-        if let a = arts[m.id], Date().timeIntervalSince(a.at) < 5 * 86400 { return }
+        if let a = arts[m.id], Date().timeIntervalSince(a.at) < 5 * 86400 { return await Turn.shared.learn(m) }
         guard let id = m.tmdb, asking.insert(m.id).inserted else { return }
         defer { asking.remove(m.id) }
         guard let d = await TMDB.get("/\(m.type == "series" ? "tv" : "movie")/\(id)/images?include_image_language=he,en,null") else { return }
@@ -33,6 +33,7 @@ final class HeroArt: ObservableObject {
         }
         let logo = TitleLogo.pick(d)
         TitleLogo.remember(logo, for: m)
+        Turn.shared.note(m.id, d)
         arts[m.id] = Art(clean: plain("posters"), wide: plain("backdrops"), logo: logo != nil, at: Date())
         if arts.count > 160 { for k in arts.sorted(by: { $0.value.at < $1.value.at }).prefix(20).map(\.key) { arts[k] = nil } }
         if let j = try? JSONEncoder().encode(arts) { UserDefaults.standard.set(j, forKey: "heroArt") }
@@ -42,8 +43,8 @@ final class HeroArt: ObservableObject {
     func picture(_ c: Candidate, across: Bool) -> (url: URL?, words: Bool) {
         func u(_ p: String) -> URL? { URL(string: "https://image.tmdb.org/t/p/w780\(p)") }
         let a = arts[c.id]
-        if across, let p = a?.wide ?? c.backdrop { return (u(p), false) }
-        if let p = a?.clean { return (u(p), false) }
+        if across, let p = Turn.shared.wide(c.id) ?? a?.wide ?? c.backdrop { return (u(p), false) }
+        if let p = Turn.shared.clean(c.id) ?? a?.clean { return (u(p), false) }
         if a == nil { return (nil, false) }                 // in a moment it is known
         if let p = a?.wide ?? c.backdrop { return (u(p), false) }
         return (Poster.sized(c.match.poster, 780), true)
