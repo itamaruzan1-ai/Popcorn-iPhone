@@ -15,6 +15,8 @@ final class TVIsland {
     private var last: State?
     private var film: String?           // what it is about
     private var poster: Data?
+    private var posterFile: String?
+    private var logoFile: String?
     private var watch: Task<Void, Never>?
     private var silence: AVAudioPlayer?
     private var began = Date()
@@ -28,7 +30,7 @@ final class TVIsland {
         guard wanted, UIApplication.shared.applicationState != .background else { return }
         began = Date()
         film = m.id
-        let s = State(title: String(m.title.prefix(80)), subtitle: Self.line(e), waiting: true, playing: true, start: Date(), end: Date(), left: 0, progress: 0)
+        let s = State(title: String(m.title.prefix(80)), subtitle: Self.line(e) ?? m.year, waiting: true, playing: true, start: Date(), end: Date(), left: 0, progress: 0, series: e != nil)
         guard let a = try? Activity.request(attributes: TVAttributes(), content: ActivityContent(state: s, staleDate: nil)) else { return }
         activity = a
         last = s
@@ -52,6 +54,8 @@ final class TVIsland {
         activity = a
         last = a.content.state
         poster = last?.poster
+        posterFile = last?.posterFile
+        logoFile = last?.logoFile
         began = .distantPast
         follow()
     }
@@ -63,6 +67,8 @@ final class TVIsland {
         last = nil
         film = nil
         poster = nil
+        posterFile = nil
+        logoFile = nil
         quiet(false)
         for a in Activity<TVAttributes>.activities { Task { await a.end(nil, dismissalPolicy: .immediate) } }
     }
@@ -131,12 +137,12 @@ final class TVIsland {
     private func show(_ n: TVLink.Playing) async {
         guard activity != nil else { return }
         // Another film was chosen on the TV itself.
-        if n.match.id != film { film = n.match.id; poster = nil; picture(n.match) }
+        if n.match.id != film { film = n.match.id; poster = nil; posterFile = nil; logoFile = nil; picture(n.match) }
         guard n.on, n.length > 0 else { return }
         let now = Date(), left = max(0, n.length - n.at), end = now.addingTimeInterval(left)
-        var s = State(title: String(n.match.title.prefix(80)), subtitle: Self.line(n.episode), playing: !n.paused, start: end.addingTimeInterval(-n.length), end: end,
-                      left: Int(left), progress: n.at / n.length, poster: poster, more: n.more)
-        if let l = last, !l.waiting, l.title == s.title, l.subtitle == s.subtitle, l.playing == s.playing, l.poster == s.poster, l.more == s.more {
+        var s = State(title: String(n.match.title.prefix(80)), subtitle: Self.line(n.episode) ?? n.match.year, playing: !n.paused, start: end.addingTimeInterval(-n.length), end: end,
+                      left: Int(left), progress: n.at / n.length, poster: poster, more: n.more, series: n.episode != nil, posterFile: posterFile, logoFile: logoFile)
+        if let l = last, !l.waiting, l.title == s.title, l.subtitle == s.subtitle, l.playing == s.playing, l.poster == s.poster, l.posterFile == s.posterFile, l.logoFile == s.logoFile, l.more == s.more {
             // It runs on its own. Only a jump is worth an update.
             if s.playing ? abs(l.end.timeIntervalSince(s.end)) < 5 : abs(l.left - s.left) < 5 { return }
         }
@@ -184,29 +190,67 @@ final class TVIsland {
         return d
     }()
 
+    /// The poster, tiny inside the update and sharp through the shared folder, and the title as its own logo.
     private func picture(_ m: MediaMatch) {
-        guard let url = m.poster else { return }
+        let id = m.id
+        if let url = m.poster {
+            Task {
+                guard let i = await patiently(id, { await Pictures.shared.load(url) }) else { return }
+                let d = await Task.detached { Self.packed(i, limit: 2300) }.value
+                let name = Self.share("tvisland-", id, ".jpg", Self.sized(i, 200).jpegData(compressionQuality: 0.8))
+                guard film == id, var s = last else { return }
+                poster = d
+                posterFile = name
+                s.poster = d
+                s.posterFile = name
+                await put(s)
+            }
+        }
         Task {
-            guard let i = await Pictures.shared.load(url) else { return }
-            let d = await Task.detached { Self.packed(i, limit: 2300) }.value
-            guard film == m.id, var s = last else { return }
-            poster = d
-            s.poster = d
+            guard let i = await patiently(id, { await TitleLogo.image(for: m) }), i.size.width > 0, i.size.height > 0 else { return }
+            // At most 190 by 48 points, in the island's three pixels per point.
+            let k = min(190 / i.size.width, 48 / i.size.height)
+            let size = CGSize(width: (i.size.width * k).rounded(.up), height: (i.size.height * k).rounded(.up))
+            let f = UIGraphicsImageRendererFormat()
+            f.scale = 3
+            f.opaque = false
+            let png = UIGraphicsImageRenderer(size: size, format: f).pngData { _ in i.draw(in: CGRect(origin: .zero, size: size)) }
+            guard let name = Self.share("tvlogo-", id, ".png", png), film == id, var s = last else { return }
+            logoFile = name
+            s.logoFile = name
             await put(s)
         }
     }
+    /// The network may be away for a moment. Once more, and again, as long as it is the same title.
+    private func patiently(_ id: String, _ load: () async -> UIImage?) async -> UIImage? {
+        for wait in [0, 4, 15, 45] as [UInt64] {
+            if wait > 0 { try? await Task.sleep(nanoseconds: wait * 1_000_000_000) }
+            guard film == id else { return nil }
+            if let i = await load() { return film == id ? i : nil }
+        }
+        return nil
+    }
+    /// Into the folder that the widget reads too, in place of the one before.
+    private static func share(_ kind: String, _ id: String, _ end: String, _ data: Data?) -> String? {
+        let name = kind + id.replacingOccurrences(of: ":", with: "-") + end
+        guard let data, let file = TVAttributes.file(name), (try? data.write(to: file, options: .atomic)) != nil else { return nil }
+        let dir = file.deletingLastPathComponent()
+        for old in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where old.hasPrefix(kind) && old != name {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(old))
+        }
+        return name
+    }
 
-    /// The largest picture that fits in the few bytes an update may carry. HEIC needs about half of what JPEG does.
+    /// The largest picture that fits in the few bytes an update may carry. JPEG, although HEIC needs half of it: the island
+    /// can't always open HEIC, and then it is black.
     nonisolated private static func packed(_ i: UIImage, limit: Int) -> Data? {
         for width in [174, 150, 130, 112, 96, 80, 66, 54] as [CGFloat] {
             guard let cg = sized(i, width).cgImage else { continue }
             for q in [0.55, 0.42, 0.3] {
-                for type in ["public.heic", "public.jpeg"] {
-                    let d = NSMutableData()
-                    guard let to = CGImageDestinationCreateWithData(d, type as CFString, 1, nil) else { continue }
-                    CGImageDestinationAddImage(to, cg, [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary)
-                    if CGImageDestinationFinalize(to), d.length <= limit { return d as Data }
-                }
+                let d = NSMutableData()
+                guard let to = CGImageDestinationCreateWithData(d, "public.jpeg" as CFString, 1, nil) else { continue }
+                CGImageDestinationAddImage(to, cg, [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary)
+                if CGImageDestinationFinalize(to), d.length <= limit { return d as Data }
             }
         }
         return nil

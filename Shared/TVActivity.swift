@@ -15,6 +15,13 @@ struct TVAttributes: ActivityAttributes {
         var progress: Double        // 0...1, for a paused bar
         var poster: Data?           // tiny: all of this may weigh 4 KB at most
         var more = false            // there is a next episode
+        var series = false
+        var posterFile: String?     // a sharper picture, in the folder shared with the widgets
+        var logoFile: String?       // the title as its own logo, there too
+    }
+
+    static func file(_ name: String) -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: SharedGroup.name)?.appendingPathComponent(name)
     }
 }
 
