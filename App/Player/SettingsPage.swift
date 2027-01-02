@@ -151,6 +151,7 @@ struct SettingsPage: View {
 private struct HomeSettings: View {
     @AppStorage(HomeLook.key) private var look = HomeLook.full
     @AppStorage(TeaserStage.key) private var trailers = true
+    @AppStorage("noFarEast") private var far = true
     @AppStorage(SeriesLook.key) private var series = SeriesLook.classic
     var body: some View {
         SettingsForm {
@@ -161,6 +162,7 @@ private struct HomeSettings: View {
             Section {
                 Picker("עמוד סדרה", selection: $series) { ForEach(SeriesLook.allCases) { Text($0.name).tag($0) } }.pickerStyle(.segmented)
             } header: { Text("עמוד סדרה") } footer: { Text(series == .open ? "הטריילר למעלה, והפרקים עם התקציר שלהם מיד מתחת לפרטים." : "הפרקים נפתחים בלחיצה על הכפתור \"פרקים\".") }
+            Section { Toggle("בלי סדרות מהמזרח הרחוק", isOn: $far) } footer: { Text("קוריאניות, סיניות ויפניות לא יוצעו בדפים. אנימה נשארת, ובחיפוש הכול נמצא. הדפים מתעדכנים בפעם הבאה שהרשימות נטענות.") }
             Section { Toggle("טריילרים שמתנגנים לבד", isOn: $trailers) } footer: { Text("במדף החדשים ובעמוד סדרה. הם מתחילים בלי קול, ומשתמשים באינטרנט.") }
         }
         .navigationTitle("תצוגה ומסך הבית")

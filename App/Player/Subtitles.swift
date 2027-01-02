@@ -142,14 +142,17 @@ enum SubtitleFile {
         }
         let turned = before >= 2 && before > after, dashTurned = turned && dashAfter > dashBefore
         return cues.map { c in
-            let lines = c.text.split(separator: "\n").map { straight(String($0), turned: turned, dashTurned: dashTurned) }
+            let lines = c.text.split(separator: "\n").map { hug(straight(String($0), turned: turned, dashTurned: dashTurned)) }
             return Cue(from: c.from, to: c.to, text: lines.joined(separator: "\n"), top: c.top)
         }
     }
 
+    /// A dash stands at its first word.
+    private static func hug(_ l: String) -> String { l.replacingOccurrences(of: #"^([-\x{2013}\x{2014}])\s+"#, with: "$1", options: .regularExpression) }
+
     /// Words that come one by one from inside the video, with no file to learn from.
     static func spoken(_ s: String) -> String {
-        plain(Cue(from: 0, to: 1, text: clean(s))).text.split(separator: "\n").map { straight(String($0)) }.joined(separator: "\n")
+        plain(Cue(from: 0, to: 1, text: clean(s))).text.split(separator: "\n").map { hug(straight(String($0))) }.joined(separator: "\n")
     }
 
     private static func dots(_ s: String) -> Bool { s == "\u{2026}" || (s.count > 1 && s.allSatisfy { $0 == "." }) }
