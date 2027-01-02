@@ -21,7 +21,7 @@ struct TrailerShelf: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title3.bold()).padding(.horizontal, 20)
-            if let now {
+            if Pad.on { wide } else if let now {
                 TeaserStage(match: now.match, picture: Self.wide(now.id) ?? novelty.news[now.id]?.backdrop, live: seen && flying == nil) { next(after: now.id) }
                     .frame(maxWidth: Pad.on ? 820 : .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: Pad.on ? 18 : 0, style: .continuous))
@@ -33,9 +33,86 @@ struct TrailerShelf: View {
                     .padding(.horizontal, Pad.on ? 20 : 0)
                 about(now).padding(.horizontal, 20)
             }
-            strip
+            if !Pad.on { strip }
         }
         .task(id: items.map(\.id)) { for i in items.prefix(12) { await novelty.ask(i.match); await Turn.shared.learn(i.match); if Task.isCancelled { return } } }
+    }
+
+    /// On the iPad the trailer plays inside a card of the row. When it is over the next card comes to its place.
+    private var wide: some View {
+        GeometryReader { g in
+            let w = min(560, max(360, (g.size.width - 54) / 2.15))
+            ScrollView(.horizontal) {
+                HStack(spacing: 14) {
+                    ForEach(items.reversed()) { i in
+                        VStack(spacing: 0) {
+                            scene(i).frame(width: w, height: w * 9 / 16).clipped()
+                            foot(i).frame(width: w, height: 84)
+                        }
+                        .background(Color(white: 0.11))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.1)) }
+                        .contentShape(Rectangle())
+                        .spot(id + i.id)
+                        .onTapGesture { open(i.match, id + i.id) }
+                        .contextMenu {
+                            Button { play(i.match) } label: { Label("הפעלה", systemImage: "play.fill") }
+                            LessKey(match: i.match)
+                        }
+                        .environment(\.layoutDirection, .rightToLeft)
+                        .accessibilityElement(children: .contain)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .contentMargins(.leading, max(0, g.size.width - w - 20), for: .scrollContent)
+            .contentMargins(.trailing, 20, for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $front, anchor: .trailing)
+            .defaultScrollAnchor(.trailing)
+            .scrollIndicators(.hidden)
+            .environment(\.layoutDirection, .leftToRight)
+            .onGeometryChange(for: Bool.self) { g in
+                let f = g.frame(in: .global), h = UIScreen.main.bounds.height
+                return f.minY > 20 && f.minY + w * 9 / 16 < h - 20
+            } action: { seen = $0 }
+            .onAppear { high = w * 9 / 16 + 84 }
+            .onChange(of: w) { _, w in high = w * 9 / 16 + 84 }
+        }
+        .frame(height: high)
+    }
+    @State private var high: CGFloat = 380
+
+    @ViewBuilder private func scene(_ i: WideRow.Item) -> some View {
+        let picture = Self.wide(i.id) ?? novelty.news[i.id]?.backdrop
+        if i.id == now?.id {
+            TeaserStage(match: i.match, picture: picture, live: seen && flying == nil) { next(after: i.id) }
+        } else {
+            Color(white: 0.13)
+                .overlay { Poster(url: picture ?? i.match.poster, points: 500) }
+                .overlay { LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom) }
+                .overlay(alignment: .bottomLeading) { NameArt(match: i.match, size: CGSize(width: 210, height: 80), words: 24).environment(\.layoutDirection, .leftToRight).padding(16) }
+        }
+    }
+
+    private func foot(_ i: WideRow.Item) -> some View {
+        HStack(spacing: 12) {
+            Poster(url: i.match.poster, points: 46).frame(width: 46, height: 68).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(i.match.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                    Image(systemName: "chevron.forward").font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.5))
+                }
+                Text([i.line, i.match.year ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button { play(i.match) } label: {
+                Image(systemName: "play.fill").font(.system(size: 16, weight: .bold)).foregroundStyle(.black).frame(width: 44, height: 44).background(Circle().fill(.white))
+            }
+            .buttonStyle(TileStyle())
+            .accessibilityLabel("הפעלת \(i.match.title)")
+        }
+        .padding(.horizontal, 10)
     }
 
     private func next(after id: String) {

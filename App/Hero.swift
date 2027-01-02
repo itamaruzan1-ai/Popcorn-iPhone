@@ -5,7 +5,7 @@ enum HomeLook: String, CaseIterable, Identifiable {
     case full, cards
     static let key = "homeLook"
     var id: String { rawValue }
-    var title: String { self == .full ? "מסך מלא" : "כרטיסים" }
+    var title: String { self == .full ? (MainActor.assumeIsolated { Pad.on } ? "תמונה גדולה" : "מסך מלא") : "כרטיסים" }
 }
 
 /// The pictures of the opening: a poster with no words on it, and the logo in Hebrew over it. Kept, so that tomorrow it stands there at once.
@@ -73,8 +73,11 @@ struct Hero: View {
     @State private var held = false
     @State private var seen = true
 
-    private var across: Bool { size.width > height * 0.95 }
-    private var height: CGFloat { max(420, (size.height + above) * 0.74) }
+    /// On the iPad it is a wide card with room around it, and the words stand at its side.
+    private var card: Bool { Pad.on }
+    private var width: CGFloat { card ? size.width - 40 : size.width }
+    private var across: Bool { card || size.width > height * 0.95 }
+    private var height: CGFloat { card ? min(max(400, width * 0.47), max(400, size.height * 0.68)) : max(420, (size.height + above) * 0.74) }
     private var now: Candidate? { items.first { $0.id == front } ?? items.first }
     private var place: Int { items.firstIndex { $0.id == now?.id } ?? 0 }
     private var turns: Bool { seen && !held && !still && !spoken && flying == nil && phase == .active && center.request == nil && !center.settings && items.count > 1 }
@@ -84,27 +87,30 @@ struct Hero: View {
             if items.isEmpty { Shimmer(corner: 0) } else { pictures }
             // Dark at the top for the clock, and down to the color of the page at the foot.
             VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).frame(height: above + 40)
+                if !card { LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).frame(height: above + 40) }
                 Spacer(minLength: 0)
             }
             .allowsHitTesting(false)
-            if let now { details(now) }
+            if let now { if card { side(now) } else { details(now) } }
         }
         .frame(height: height)
         // Only the foot fades into the page, under the keys and not over them.
         .mask {
             VStack(spacing: 0) {
                 Rectangle()
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 26)
+                if !card { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 26) }
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: card ? 20 : 0, style: .continuous))
+        .overlay { if card { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.14)) } }
+        .padding(.horizontal, card ? 20 : 0)
         // Pulled down it grows, and leaves no gap over it.
-        .visualEffect { c, p in
-            let y = max(0, p.frame(in: .global).minY - rest)
+        .visualEffect { [card, rest] c, p in
+            let y = card ? 0 : max(0, p.frame(in: .global).minY - rest)
             return c.scaleEffect(1 + y / max(1, p.size.height), anchor: .bottom)
         }
         .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > 260 } action: { seen = $0 }
-        .padding(.top, -above)
+        .padding(.top, card ? 0 : -above)
         .onChange(of: front) { old, new in if old != nil, new != nil, Date().timeIntervalSince(touched) < 2 { Haptics.tick() } }
         .task(id: items.map(\.id)) {
             for c in items { await art.ask(c.match); if Task.isCancelled { return } }
@@ -131,10 +137,10 @@ struct Hero: View {
             LazyHStack(spacing: 0) {
                 ForEach(items.reversed()) { c in
                     HeroPicture(candidate: c, across: across, front: c.id == now?.id)
-                        .frame(width: size.width, height: height)
+                        .frame(width: width, height: height)
                         // It goes slower than the page: the picture is deeper than what is written on it.
-                        .visualEffect { v, p in v.offset(x: -p.frame(in: .scrollView(axis: .horizontal)).minX * 0.25, y: max(0, rest - p.frame(in: .global).minY) * 0.3) }
-                        .frame(width: size.width, height: height)
+                        .visualEffect { [card, rest] v, p in v.offset(x: -p.frame(in: .scrollView(axis: .horizontal)).minX * 0.25, y: card ? 0 : max(0, rest - p.frame(in: .global).minY) * 0.3) }
+                        .frame(width: width, height: height)
                         .clipped()
                         .contentShape(Rectangle())
                         .onTapGesture { open(c.match, "hero" + c.id) }
@@ -155,6 +161,69 @@ struct Hero: View {
             if held { touched = Date() }
         }
         .environment(\.layoutDirection, .leftToRight)
+    }
+
+    /// The card of the iPad: the name, what it is and the keys, at the side where one begins to read.
+    private func side(_ c: Candidate) -> some View {
+        let m = c.match, saved = taste.vote(for: m) == .want
+        return HStack(alignment: .bottom, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HeroName(match: m, hidden: false, side: true)
+                    HStack(spacing: 8) {
+                        Text("מקום \(place + 1) \(within)").fontWeight(.bold)
+                        if c.votes > 20 { Label(String(format: "%.1f", c.rating), systemImage: "star.fill").labelStyle(TightLabel()).foregroundStyle(.yellow) }
+                        Text([m.year, Taste.genreLine(c)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                    }
+                    .font(.system(size: 15, weight: .medium))
+                    NewsLine(match: m)
+                    if let o = m.overview, !o.isEmpty {
+                        Text(o).font(.system(size: 15)).foregroundStyle(.white.opacity(0.85)).lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 5, y: 1)
+                .frame(maxWidth: 470, alignment: .leading)
+                .id(c.id)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+                HStack(spacing: 10) {
+                    PlayKey(match: m, play: { play(m) }) {
+                        Label(m.type == "series" ? "הפעלת הסדרה" : "הפעלת הסרט", systemImage: "play.fill").font(.system(size: 17, weight: .bold)).foregroundStyle(.black)
+                            .frame(width: 200, height: 48).background(Capsule().fill(.white))
+                    }
+                    Button {
+                        Haptics.tick()
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { taste.set(saved ? nil : .want, for: m) }
+                    } label: {
+                        Label("הרשימה שלי", systemImage: saved ? "checkmark" : "plus").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace)).frame(width: 160, height: 48).glassKey(Capsule())
+                    }
+                    .buttonStyle(TileStyle())
+                    .accessibilityLabel(saved ? "הסרה מהרשימה" : "שמירה לרשימה")
+                    MoreKey(match: m, size: 48)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                ForEach(items.indices, id: \.self) { i in
+                    Capsule().fill(.white.opacity(i == place ? 1 : 0.35)).frame(width: i == place ? 18 : 6, height: 6)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .padding(26)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .background {
+            ZStack {
+                LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.72), location: 1)], startPoint: UnitPoint(x: 0, y: 0.5), endPoint: UnitPoint(x: 1, y: 0.5))
+                LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black.opacity(0.55), location: 1)], startPoint: .top, endPoint: .bottom)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .allowsHitTesting(false)
+        }
+        .animation(.easeInOut(duration: 0.35), value: c.id)
     }
 
     private func details(_ c: Candidate) -> some View {
@@ -249,15 +318,16 @@ private struct HeroPicture: View {
 private struct HeroName: View {
     let match: MediaMatch
     let hidden: Bool
+    var side = false
     @ObservedObject private var art = HeroArt.shared
     @State private var logo: UIImage?
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: side ? .bottomLeading : .center) {
             if let logo, !hidden {
-                Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: Pad.on ? 460 : 290, maxHeight: Pad.on ? 170 : 108).transition(.opacity)
+                Image(uiImage: logo).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: side ? 400 : Pad.on ? 460 : 290, maxHeight: side ? 140 : Pad.on ? 170 : 108, alignment: side ? .bottomLeading : .center).transition(.opacity)
             } else if hidden || art.arts[match.id]?.logo == false {
-                Text(match.title).font(.system(size: hidden ? 22 : 34, weight: .heavy)).foregroundStyle(.white).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(.center)
+                Text(match.title).font(.system(size: hidden ? 22 : 34, weight: .heavy)).foregroundStyle(.white).lineLimit(2).minimumScaleFactor(0.6).multilineTextAlignment(side ? .leading : .center)
             }
         }
         .accessibilityLabel(match.title)

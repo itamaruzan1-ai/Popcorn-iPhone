@@ -66,6 +66,7 @@ struct MoodLight: View {
                                center: UnitPoint(x: 0.08, y: 1.1), startRadius: 0, endRadius: w * 0.6)
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
