@@ -54,7 +54,7 @@ struct SettingsPage: View {
             ScrollView {
                 VStack(spacing: 12) {
                     group {
-                        row("מסך הבית", look.title, "house.fill", (0.23, 0.44, 0.83), last: true) { HomeSettings() }
+                        row("תצוגה ומסך הבית", look.title, "house.fill", (0.23, 0.44, 0.83), last: true) { HomeSettings() }
                     }
                     group {
                         row("הגדרות נגן", wait.name, "play.fill", (0.78, 0.26, 0.3)) { PlayerSettings() }
@@ -148,14 +148,20 @@ struct SettingsPage: View {
 
 private struct HomeSettings: View {
     @AppStorage(HomeLook.key) private var look = HomeLook.full
+    @AppStorage(TeaserStage.key) private var trailers = true
+    @AppStorage(SeriesLook.key) private var series = SeriesLook.classic
     var body: some View {
         SettingsForm {
             Section {
                 Picker("תצוגת הפתיחה", selection: $look) { ForEach(HomeLook.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented)
             } header: { Text("תצוגת הפתיחה") } footer: { Text(look == .full ? "סרט אחד על כל המסך, ומתחתיו המדפים." : "כרטיסים גדולים שמחליקים ביניהם.") }
             Section { GoOnLooks() } header: { Text("המשך צפייה") } footer: { Text("בפוסטרים, לחיצה ממשיכה את הצפייה מיד, ומתחת יש מידע ועוד אפשרויות.") }
+            Section {
+                Picker("עמוד סדרה", selection: $series) { ForEach(SeriesLook.allCases) { Text($0.name).tag($0) } }.pickerStyle(.segmented)
+            } header: { Text("עמוד סדרה") } footer: { Text(series == .open ? "הטריילר למעלה, והפרקים עם התקציר שלהם מיד מתחת לפרטים." : "הפרקים נפתחים בלחיצה על הכפתור \"פרקים\".") }
+            Section { Toggle("טריילרים שמתנגנים לבד", isOn: $trailers) } footer: { Text("במדף החדשים ובעמוד סדרה. הם מתחילים בלי קול, ומשתמשים באינטרנט.") }
         }
-        .navigationTitle("מסך הבית")
+        .navigationTitle("תצוגה ומסך הבית")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

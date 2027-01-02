@@ -851,6 +851,8 @@ private struct DiscoverView: View {
     @AppStorage("filterOrder") private var order = ""
     @AppStorage("filterHidden") private var hiddenFilters = ""
     @AppStorage(HomeLook.key) private var look = HomeLook.full
+    @AppStorage(TeaserStage.key) private var trailers = true
+    @ObservedObject private var shorts = ShortOnes.shared
     @State private var above: CGFloat = 0
     @State private var room = CGSize.zero
     private var wide: Bool { home && look == .full && room.width > 0 }
@@ -972,6 +974,7 @@ private struct DiscoverView: View {
             }
         }
         .task { await taste.loadRails(kind) }
+        .task(id: taste.rails.isEmpty) { if home, kind == .series, !taste.rails.isEmpty, !Shelves.hidden.contains("short") { await shorts.load() } }
         .sheet(isPresented: $arranging, onDismiss: { Task { await taste.loadRails(kind) } }) { ArrangeDiscovery() }
         .onChange(of: filter) { _, f in if f != own { choose(f) } }        // from the key below
         .onChange(of: hiddenFilters) { _, now in if now.split(separator: ",").contains(Substring(filter.rawValue)) { choose(.all) } }
@@ -1105,6 +1108,12 @@ private struct DiscoverView: View {
         ForEach(rows(mine).filter { !wide || $0.shelf != "continue" }) { r in
             if r.shelf == "continue" {
                 GoOnRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: taste.progress($0)) }, drop: dropping(r), open: open, play: play)
+            } else if r.shelf == "athome" && trailers {
+                TrailerShelf(id: r.id, title: r.title, items: r.items.prefix(12).map { .init(match: $0, line: r.lines[$0.id] ?? "") }, open: open, play: play)
+            } else if r.shelf == "you" {
+                TallRow(id: r.id, title: r.title, symbol: "hand.thumbsup.fill", items: r.items, open: open, play: play)
+            } else if r.shelf == "short" {
+                EpisodeShelf(id: r.id, title: r.title, items: r.items, open: open)
             } else if r.shelf == "athome" {
                 WideRow(id: r.id, title: r.title, items: r.items.map { .init(match: $0, line: r.lines[$0.id] ?? "", progress: r.shelf == "continue" ? taste.progress($0) : nil) }, big: r.shelf == "athome", drop: dropping(r), open: open, play: play)
             } else {
@@ -1162,6 +1171,7 @@ private struct DiscoverView: View {
         if !mine.isEmpty { out.append(Row(id: "mine", shelf: "mine", title: "הרשימה שלי", logo: nil, items: mine)) }
         let again = taste.again(kind)
         if again.count >= 4 { out.append(Row(id: "again" + kind.rawValue, shelf: "again", title: "לצפות שוב", logo: nil, items: again)) }
+        if kind == .series, shorts.list.count >= 4 { out.append(Row(id: "short", shelf: "short", title: "פרקים קצרים לצחוק", logo: nil, items: shorts.list.map(\.match))) }
         func place(_ r: Row) -> Int { order.firstIndex(of: r.shelf) ?? 99 }
         let no = Set(taste.entries.filter { $0.vote == .disliked }.map(\.id))
         for i in out.indices { out[i].items.removeAll { no.contains($0.id) } }

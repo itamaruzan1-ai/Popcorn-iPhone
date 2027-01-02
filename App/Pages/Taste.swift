@@ -108,7 +108,7 @@ enum Shelves {
     static let all: [(id: String, title: String)] = [
         ("continue", "המשך צפייה"), ("mine", "הרשימה שלי"), ("you", "נראה לנו שאלה יקלעו לטעמך"), ("like", "כי ראית / כי אהבת"), ("athome", "חדשים לצפייה בבית / פרקים חדשים"), ("soon", "בקרוב"), ("top10", "10 המובילים בנטפליקס ישראל"),
         ("buzz", "מדוברים בישראל עכשיו"), ("wish", "אקשן, הרפתקה ונוסטלגיה"), ("moods", "מדפים שמתחלפים כל יום"), ("netflix", "Netflix"), ("apple", "Apple TV"),
-        ("he", "ישראלי"), ("hbo", "HBO Max"), ("fresh", "חדשים"), ("disney", "Disney+"), ("mgm", "MGM+"),
+        ("short", "פרקים קצרים לצחוק"), ("he", "ישראלי"), ("hbo", "HBO Max"), ("fresh", "חדשים"), ("disney", "Disney+"), ("mgm", "MGM+"),
         ("best", "הטובים בכל הזמנים"), ("prime", "Prime Video"), ("paramount", "Paramount+"), ("gems", "פנינים נסתרות"),
         ("watched", "נצפו לאחרונה"), ("again", "לצפות שוב"), ("hulu", "Hulu"), ("peacock", "Peacock"), ("genres", "ז׳אנרים לפי הטעם שלך"),
     ]

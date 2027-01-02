@@ -11,6 +11,7 @@ struct EpisodesView: View {
     @Environment(\.openTitle) private var title
     @ObservedObject private var watched = Watched.shared
 
+    @Environment(\.episodeStories) private var stories
     @State private var season: Int
     @State private var picked = false           // chose a season by hand
     @State private var episodes: [Episode] = []
@@ -106,6 +107,7 @@ struct EpisodesView: View {
 
     private func row(_ e: Episode) -> some View {
         Button { play(e) } label: {
+            VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 14) {
                 Color(white: 0.16)
                     .frame(width: Pad.size(124), height: Pad.size(70))
@@ -134,6 +136,8 @@ struct EpisodesView: View {
                     Text(title.flatMap { GoOn.left($0, e) } ?? detail(e)).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+            }
+            if stories, let s = e.story { Text(s).font(.system(size: 14)).foregroundStyle(.white.opacity(0.6)).lineLimit(3).multilineTextAlignment(.leading).padding(.bottom, 8) }
             }
             .contentShape(Rectangle())
         }

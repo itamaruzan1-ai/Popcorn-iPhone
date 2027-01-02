@@ -13,6 +13,7 @@ struct TitlePage: View {
     let play: (Episode?) -> Void
 
     private struct Star: Identifiable { let id: Int; let name: String; let face: URL; var part: String? }       // and whom they play
+    @AppStorage(SeriesLook.key) private var seriesLook = SeriesLook.classic
     @State private var cast: [Star] = []
     @State private var alike: [MediaMatch] = []
     @State private var known = false            // the details came
@@ -33,6 +34,27 @@ struct TitlePage: View {
     @ObservedObject private var favorites = Favorites.shared
 
     var body: some View {
+        Group {
+            if match.type == "series" && match.tmdb != nil && seriesLook == .open {
+                SeriesPage(match: match, busy: busy, posterSpot: posterSpot, posterVisible: posterVisible, backdrop: backdrop, overview: overview, loaded: known || (loaded && overview != nil),
+                           facts: facts, rating: rating, genres: genres, seasons: seasons, names: cast.map { HebrewText.isHebrew($0.name) ? $0.name : Person.name($0.id) ?? $0.name },
+                           alike: alike, another: another, play: play, atTop: $atTop) { faces }
+            } else { classic }
+        }
+        .contentShape(Rectangle())
+        .gesture(PullDown(atTop: atTop, changed: pulling, ended: { go in
+            pulling(0)
+            if go { pulledDown() }
+        }))
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .sheet(isPresented: $showTrailer) {
+            if let trailer { TrailerSheet(trailer: trailer, title: match.title) }
+        }
+    }
+
+    private var classic: some View {
         VStack(spacing: 0) {
         ScrollViewReader { proxy in
         ScrollView {
@@ -148,17 +170,6 @@ struct TitlePage: View {
             .padding(.horizontal, 20)
             .padding(.top, 4)
             .padding(.bottom, 10)
-        }
-        .contentShape(Rectangle())
-        .gesture(PullDown(atTop: atTop, changed: pulling, ended: { go in
-            pulling(0)
-            if go { pulledDown() }
-        }))
-        .navigationTitle("")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-        .sheet(isPresented: $showTrailer) {
-            if let trailer { TrailerSheet(trailer: trailer, title: match.title) }
         }
     }
 

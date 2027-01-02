@@ -34,7 +34,7 @@ final class HeroArt: ObservableObject {
         let logo = TitleLogo.pick(d)
         TitleLogo.remember(logo, for: m)
         arts[m.id] = Art(clean: plain("posters"), wide: plain("backdrops"), logo: logo != nil, at: Date())
-        if arts.count > 80 { for k in arts.sorted(by: { $0.value.at < $1.value.at }).prefix(20).map(\.key) { arts[k] = nil } }
+        if arts.count > 160 { for k in arts.sorted(by: { $0.value.at < $1.value.at }).prefix(20).map(\.key) { arts[k] = nil } }
         if let j = try? JSONEncoder().encode(arts) { UserDefaults.standard.set(j, forKey: "heroArt") }
     }
 
