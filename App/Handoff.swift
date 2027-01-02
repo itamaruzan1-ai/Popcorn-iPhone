@@ -199,6 +199,7 @@ struct MoreKey: View {
             Button { Handoff.shared.toTV(match) } label: { Label("הפעלה בטלוויזיה", systemImage: "tv") }
             Button { Handoff.shared.toPhone(match) } label: { Label("פתיחה ב-Nuvio", systemImage: "arrow.up.forward.app") }
             Divider()
+            LessKey(match: match)
             Button {
                 Haptics.tick()
                 favorites.toggle(match)
